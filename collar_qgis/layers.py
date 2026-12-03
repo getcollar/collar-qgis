@@ -13,6 +13,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDefaultValue,
+    QgsEditorWidgetSetup,
     QgsFeature,
     QgsField,
     QgsFillSymbol,
@@ -23,6 +24,7 @@ from qgis.core import (
     QgsPalLayerSettings,
     QgsProject,
     QgsRendererCategory,
+    QgsRuleBasedRenderer,
     QgsSingleSymbolRenderer,
     QgsTextBufferSettings,
     QgsTextFormat,
@@ -33,7 +35,15 @@ from qgis.core import (
 from qgis.PyQt.QtCore import Qt, QVariant
 from qgis.PyQt.QtGui import QColor, QFont
 
-from .sync import acknowledge, changes_between
+from .catalogue import (
+    DISTURBANCE_GROUP,
+    DRILL_HOLES_GROUP,
+    GLOBAL_LAYERS_GROUP,
+    PROJECT_LAYERS_GROUP,
+    migrate_category,
+    project_tree_subgroup,
+)
+from .sync import acknowledge, changes_between, link_codes
 
 FIELDS = [
     ('client_key', QVariant.String),
@@ -46,6 +56,15 @@ FIELDS = [
     ('stage', QVariant.String),
     ('status', QVariant.String),
     ('widthM', QVariant.Double),
+    # Read-only mirrors of Collar Maps track fields (not in QGIS sync attributes).
+    ('visibility', QVariant.String),
+    ('disturbanceExcluded', QVariant.Bool),
+    ('plannedDisturbance', QVariant.Bool),
+    ('programId', QVariant.String),
+    ('approvals', QVariant.String),
+    ('clearances', QVariant.String),
+    ('lengthM', QVariant.Double),
+    ('fulfilled', QVariant.Bool),
     ('editable', QVariant.Bool),
     ('state', QVariant.String),
     ('qgis_revision', QVariant.String),
@@ -66,6 +85,12 @@ TRACK_TYPE_LABELS = {
     'walking_track': 'Walking Track',
     'other': 'Other',
 }
+TRACK_STAGE_LABELS = {'actual': 'Actual', 'proposed': 'Proposed'}
+TRACK_STATUS_LABELS = {'private': 'Private', 'published': 'Published'}
+
+
+def _value_map_setup(options):
+    return QgsEditorWidgetSetup('ValueMap', {'map': [{label: value} for value, label in options]})
 
 
 def snapshot(layer):
@@ -106,12 +131,25 @@ def connected_layers(organisation=None, project=None):
         if layer.customProperty('collar/managed', False)
         and not layer.customProperty('collar/legacy_archived', False)
         and (organisation is None or layer.customProperty('collar/organisation') == organisation)
-        and (project is None or layer.customProperty('collar/project') == project)
+        and (
+            project is None
+            or layer.customProperty('collar/project') == project
+            # Organisation-wide reference layers stay available across projects.
+            or layer.customProperty('collar/scope') == 'organisation'
+        )
     ]
 
 
 def dirty(layer):
-    return layer.isEditable() or (not layer.readOnly() and bool(pending(layer)))
+    if layer.isEditable():
+        return True
+    if layer.readOnly():
+        return False
+    try:
+        return bool(pending(layer))
+    except ValueError:
+        # Missing/duplicate client_key (or similar) — keep local data; never crash refresh.
+        return True
 
 
 def add_features(layer, features, kind, editing=False):
@@ -127,6 +165,10 @@ def add_features(layer, features, kind, editing=False):
         width = p.get('widthM')
         if width is None:
             width = p.get('width_m')
+        track = kind == 'managed_tracks'
+        length = p.get('lengthM')
+        if length is None:
+            length = p.get('length_m')
         values = [
             identifier,
             p.get('id', identifier),
@@ -134,10 +176,18 @@ def add_features(layer, features, kind, editing=False):
             p.get('kind', kind),
             p.get('name') or p.get('holeCode') or p.get('holeId') or identifier,
             p.get('notes') if p.get('notes') is not None else p.get('description'),
-            p.get('type') or ('access_track' if kind == 'managed_tracks' else None),
-            p.get('stage') or ('actual' if kind == 'managed_tracks' else None),
-            p.get('status') or ('published' if kind == 'managed_tracks' else None),
+            p.get('type') or ('access_track' if track else None),
+            p.get('stage') or ('actual' if track else None),
+            p.get('status') or ('published' if track else None),
             float(width) if isinstance(width, (int, float)) else None,
+            p.get('visibility') if track else None,
+            bool(p.get('disturbanceExcluded')) if track else None,
+            bool(p.get('plannedDisturbance')) if track else None,
+            p.get('programId') if track else None,
+            link_codes(p.get('approvals')) if track else None,
+            link_codes(p.get('clearances')) if track else None,
+            float(length) if track and isinstance(length, (int, float)) else None,
+            bool(p.get('fulfilled')) if track and 'fulfilled' in p else None,
             p.get('editable', False),
             p.get('operationalState') or p.get('state'),
             p.get('qgisRevision'),
@@ -183,15 +233,15 @@ DEFAULT_MAP_STYLE = {
 }
 DEFAULT_FEATURE_STYLES = {
     'managed_tracks': {'color': '#43946e'},
-    'clearing': {'color': '#d4a012'},
+    'clearing': {'color': '#8d6e4a'},  # legacy alias → work_area colours
     'work_area': {'color': '#8d6e4a'},
-    'rehab_area': {'color': '#4f9a6a'},
+    'rehab_area': {'color': '#8d6e4a'},  # legacy alias → work_area colours
     'boundary': {'color': '#5b7fb0', 'dashed': True},
+    'hazard': {'color': '#e85d04'},
     'annotation': {'color': '#a35fb0'},
     'marker': {'color': '#d0453b'},
     'other': {'color': '#6b7280'},
 }
-
 
 def default_style(layer, config=None):
     config = config or stored(layer, 'style', {})
@@ -244,26 +294,30 @@ def default_style(layer, config=None):
         layer.setLabelsEnabled(True)
     elif category == 'managed_tracks' and layer.geometryType() == 1:
         track_styles = {**TRACK_TYPE_STYLES, **config.get('trackStyles', {})}
-        categories = []
+        root = QgsRuleBasedRenderer.Rule(None)
         for key, meta in track_styles.items():
-            props = {
-                'line_color': meta.get('color', '#43946e'),
-                'line_style': 'dash'
-                if meta.get('dashed') or key == 'walking_track' or key == 'proposed'
-                else 'solid',
-                'line_width': str(meta.get('width', 3)),
-                'line_width_unit': 'Pixel',
-            }
-            if key == 'walking_track' or meta.get('dashed'):
-                props['line_style'] = 'dash'
-            categories.append(
-                QgsRendererCategory(
-                    key,
-                    QgsLineSymbol.createSimple(props),
-                    TRACK_TYPE_LABELS.get(key, key.replace('_', ' ').title()),
+            label = TRACK_TYPE_LABELS.get(key, key.replace('_', ' ').title())
+            colour = meta.get('color', '#43946e')
+            width = str(meta.get('width', 3))
+            type_dashed = bool(meta.get('dashed') or key == 'walking_track')
+            for stage, stage_label in TRACK_STAGE_LABELS.items():
+                dashed = type_dashed or stage == 'proposed'
+                symbol = QgsLineSymbol.createSimple(
+                    {
+                        'line_color': colour,
+                        'line_style': 'dash' if dashed else 'solid',
+                        'line_width': width,
+                        'line_width_unit': 'Pixel',
+                    }
                 )
-            )
-        # Proposed tracks: keep type colour but always dash via a second rule on stage when possible.
+                rule = QgsRuleBasedRenderer.Rule(symbol)
+                rule.setLabel(label + ' · ' + stage_label)
+                rule.setFilterExpression(
+                    "\"type\" = '{type}' AND coalesce(\"stage\", 'actual') = '{stage}'".format(
+                        type=key.replace("'", "''"), stage=stage
+                    )
+                )
+                root.appendChild(rule)
         fallback = QgsLineSymbol.createSimple(
             {
                 'line_color': '#43946e',
@@ -272,8 +326,11 @@ def default_style(layer, config=None):
                 'line_width_unit': 'Pixel',
             }
         )
-        categories.append(QgsRendererCategory(None, fallback, 'Other'))
-        layer.setRenderer(QgsCategorizedSymbolRenderer('type', categories))
+        else_rule = QgsRuleBasedRenderer.Rule(fallback)
+        else_rule.setLabel('Other')
+        else_rule.setElse(True)
+        root.appendChild(else_rule)
+        layer.setRenderer(QgsRuleBasedRenderer(root))
         labels = QgsPalLayerSettings()
         labels.fieldName = 'name'
         text = QgsTextFormat()
@@ -327,13 +384,152 @@ def default_style(layer, config=None):
                 }
             )
         else:
+            size = '9' if category == 'marker' else '7'
             symbol = QgsMarkerSymbol.createSimple(
-                {'color': colour, 'outline_color': '#ffffff', 'size': '7', 'size_unit': 'Pixel'}
+                {
+                    'color': colour,
+                    'outline_color': '#ffffff',
+                    'outline_width': '1',
+                    'outline_width_unit': 'Pixel',
+                    'size': size,
+                    'size_unit': 'Pixel',
+                    'name': 'triangle' if category == 'hazard' else 'circle',
+                }
             )
         layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-        layer.setLabelsEnabled(False)
+        if category in ('marker', 'annotation', 'hazard', 'boundary', 'work_area', 'other'):
+            labels = QgsPalLayerSettings()
+            labels.fieldName = 'name'
+            text = QgsTextFormat()
+            text.setFont(QFont('Open Sans'))
+            text.setSize(11 if category == 'marker' else 10)
+            text.setSizeUnit(Qgis.RenderUnit.Pixels)
+            text.setColor(QColor('#1f2a24'))
+            halo = QgsTextBufferSettings()
+            halo.setEnabled(True)
+            halo.setSize(2.2)
+            halo.setOpacity(1.0)
+            halo.setFillBufferInterior(True)
+            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            halo.setSizeUnit(Qgis.RenderUnit.Pixels)
+            halo.setColor(QColor('#ffffff'))
+            text.setBuffer(halo)
+            labels.setFormat(text)
+            layer.setLabeling(QgsVectorLayerSimpleLabeling(labels))
+            layer.setLabelsEnabled(True)
+        else:
+            layer.setLabelsEnabled(False)
     layer.setCustomProperty('collar/style', json.dumps(config))
     layer.triggerRepaint()
+
+
+def migrate_connected_categories(organisation=None, project=None):
+    """Rewrite legacy clearing/rehab categories on connected layers to work_area."""
+    for layer in connected_layers(organisation, project):
+        category = layer.customProperty('collar/category')
+        migrated = migrate_category(category)
+        if migrated != category:
+            layer.setCustomProperty('collar/category', migrated)
+            source = layer.customProperty('collar/source', '')
+            if isinstance(source, str) and 'kind=' + str(category) in source:
+                layer.setCustomProperty(
+                    'collar/source', source.replace('kind=' + str(category), 'kind=' + migrated, 1)
+                )
+            if layer.name().lower().startswith('clearing') or 'rehab' in layer.name().lower():
+                geometry = layer.customProperty('collar/geometry')
+                suffix = ' · ' + geometry if geometry and '·' in layer.name() else ''
+                layer.setName('Work areas' + suffix)
+            default_style(layer, stored(layer, 'style', {}))
+
+
+def _ensure_named_subgroup(parent, name, organisation, project=None, **extra):
+    nested = next(
+        (
+            item
+            for item in parent.children()
+            if hasattr(item, 'customProperty')
+            and (
+                item.customProperty('collar/subgroup') == name
+                or item.customProperty('collar/group_name') == name
+            )
+        ),
+        None,
+    )
+    if nested is None:
+        # Prefer Maps category order: Drill holes, Disturbance, then Project layers.
+        rank = {DRILL_HOLES_GROUP: 0, DISTURBANCE_GROUP: 1, PROJECT_LAYERS_GROUP: 2}
+        position = next(
+            (
+                index
+                for index, item in enumerate(parent.children())
+                if hasattr(item, 'customProperty')
+                and rank.get(item.customProperty('collar/subgroup'), 3) > rank.get(name, 3)
+            ),
+            len(parent.children()),
+        )
+        nested = parent.insertGroup(position, name)
+        nested.setCustomProperty('collar/organisation', organisation)
+        nested.setCustomProperty('collar/subgroup', name)
+        if project is not None:
+            nested.setCustomProperty('collar/project', project)
+        for key, value in extra.items():
+            nested.setCustomProperty('collar/' + key, value)
+    return nested
+
+
+def _layer_tree_group(
+    organisation,
+    project,
+    project_name=None,
+    scope='project',
+    group_name=None,
+    category=None,
+):
+    root = QgsProject.instance().layerTreeRoot()
+    if scope == 'organisation':
+        global_root = next(
+            (
+                item
+                for item in root.children()
+                if hasattr(item, 'customProperty')
+                and item.customProperty('collar/global_root')
+                and item.customProperty('collar/organisation') == organisation
+            ),
+            None,
+        )
+        if global_root is None:
+            global_root = root.insertGroup(0, GLOBAL_LAYERS_GROUP)
+            global_root.setCustomProperty('collar/organisation', organisation)
+            global_root.setCustomProperty('collar/global_root', True)
+        if group_name:
+            return _ensure_named_subgroup(
+                global_root,
+                group_name,
+                organisation,
+                global_root=True,
+                group_name=group_name,
+            )
+        return global_root
+    group = next(
+        (
+            item
+            for item in root.children()
+            if hasattr(item, 'customProperty')
+            and item.customProperty('collar/project') == project
+            and item.customProperty('collar/organisation') == organisation
+            and not item.customProperty('collar/global_root', False)
+            and not item.customProperty('collar/subgroup', False)
+        ),
+        None,
+    )
+    if group is None:
+        group = root.insertGroup(0, 'Collar · ' + (project_name or project))
+        group.setCustomProperty('collar/project', project)
+        group.setCustomProperty('collar/organisation', organisation)
+    subgroup = project_tree_subgroup(category, scope) if category else None
+    if subgroup:
+        return _ensure_named_subgroup(group, subgroup, organisation, project)
+    return group
 
 
 def create_layer(
@@ -346,6 +542,8 @@ def create_layer(
     editable,
     project_name=None,
     style=None,
+    scope='project',
+    group_name=None,
 ):
     layer = QgsVectorLayer(geometry_type + '?crs=EPSG:4326', name, 'memory')
     layer.dataProvider().addAttributes([QgsField(n, t) for n, t in FIELDS])
@@ -392,14 +590,19 @@ def create_layer(
     layer = QgsVectorLayer(str(path) + '|layername=features', name, 'ogr')
     if not layer.isValid():
         raise ValueError('Could not open the local working copy')
+    category = migrate_category(category)
+    scope = 'organisation' if scope == 'organisation' else 'project'
     for key, value in [
         ('managed', True),
         ('organisation', organisation),
         ('project', project),
         ('category', category),
         ('geometry', geometry_type),
+        ('scope', scope),
     ]:
         layer.setCustomProperty('collar/' + key, value)
+    if group_name:
+        layer.setCustomProperty('collar/group_name', group_name)
     layer.setCustomProperty('collar/baseline', json.dumps(snapshot(layer)))
     defaults = [('client_key', 'uuid()'), ('kind', "'" + category + "'"), ('editable', 'true')]
     if category == 'managed_tracks':
@@ -418,6 +621,14 @@ def create_layer(
     editable_fields = {'name', 'notes'}
     if category == 'managed_tracks':
         editable_fields.update({'type', 'stage', 'status', 'widthM'})
+        for field_name, options in [
+            ('type', list(TRACK_TYPE_LABELS.items())),
+            ('stage', list(TRACK_STAGE_LABELS.items())),
+            ('status', list(TRACK_STATUS_LABELS.items())),
+        ]:
+            index = layer.fields().indexFromName(field_name)
+            if index >= 0:
+                layer.setEditorWidgetSetup(index, _value_map_setup(options))
     elif category not in ['holes', 'proposed_pad', 'proposed_sump', 'disturbance']:
         editable_fields.add('kind')
     for index, field in enumerate(layer.fields()):
@@ -426,23 +637,17 @@ def create_layer(
     layer.setReadOnly(not editable)
     default_style(layer, style)
     root = QgsProject.instance().layerTreeRoot()
-    group_name = 'Collar · ' + (project_name or project)
-    group = next(
-        (
-            item
-            for item in root.children()
-            if hasattr(item, 'customProperty')
-            and item.customProperty('collar/project') == project
-            and item.customProperty('collar/organisation') == organisation
-        ),
-        None,
+    group = _layer_tree_group(
+        organisation,
+        project,
+        project_name=project_name,
+        scope=scope,
+        group_name=group_name if scope == 'organisation' else None,
+        category=category,
     )
-    if group is None:
-        group = root.insertGroup(0, group_name)
-        group.setCustomProperty('collar/project', project)
-        group.setCustomProperty('collar/organisation', organisation)
     QgsProject.instance().addMapLayer(layer, False)
-    rank = {'holes': 0, 'proposed_sump': 1, 'proposed_pad': 2, 'disturbance': 3}
+    # Within Disturbance: proposed pads/sumps then actual (Maps proposed → actual).
+    rank = {'holes': 0, 'proposed_pad': 1, 'proposed_sump': 2, 'disturbance': 3}
     position = next(
         (
             index

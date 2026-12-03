@@ -21,6 +21,21 @@ MAX_ZOOM = 19
 MAX_IMAGE = 2 * 1024 * 1024
 MAX_CACHE = 32 * 1024 * 1024
 ROUTE = re.compile(r'/esri/(0|[1-9][0-9]?)/(0|[1-9][0-9]{0,6})/(0|[1-9][0-9]{0,6})\.png\Z')
+_min_zoom = 0
+
+
+def set_min_zoom(zmin):
+    """Cap parent-tile fallback so scoped basemaps do not walk down to world tiles."""
+    global _min_zoom
+    try:
+        value = int(zmin)
+    except (TypeError, ValueError):
+        value = 0
+    _min_zoom = max(0, min(MAX_ZOOM, value))
+
+
+def min_zoom():
+    return _min_zoom
 
 
 class MissingTile(Exception):
@@ -39,7 +54,7 @@ def _error_code(name):
 
 def fetch_tile(z, x, y):
     request = QNetworkRequest(QUrl(TILES.format(z=z, x=x, y=y)))
-    request.setRawHeader(b'User-Agent', b'Collar for QGIS/0.4.4')
+    request.setRawHeader(b'User-Agent', b'Collar for QGIS/0.5.0')
     request.setTransferTimeout(4_000)
     network = QgsBlockingNetworkRequest()
     outcome = network.get(request, True)
@@ -110,7 +125,8 @@ class TileCache:
         if not (0 <= z <= MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z):
             raise ValueError('Invalid tile coordinates')
         deadline = time.monotonic() + 20
-        for level in range(z, -1, -1):
+        floor = min_zoom()
+        for level in range(z, floor - 1, -1):
             if self.stopped.is_set() or time.monotonic() >= deadline:
                 raise TimeoutError('Imagery request stopped')
             key = (level, x >> (z - level), y >> (z - level))

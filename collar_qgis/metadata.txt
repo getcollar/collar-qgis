@@ -2,7 +2,7 @@
 name=Collar for QGIS
 qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
-version=0.4.4
+version=0.5.0
 experimental=False
 deprecated=False
 author=Collar
@@ -13,17 +13,18 @@ about=Collar for QGIS connects the QGIS desktop workspace to Collar drilling and
  Load organised project layers, sync managed Tracks both ways where permitted, edit supported standalone mapping features with revision checks, propose hole moves for review, and publish vectors or GeoTIFF imagery into Collar.
  Requirements and restrictions: an active Collar organisation account; internet access for sign-in and synchronisation; QGIS 3.40 or later on Windows, macOS or Linux.
  No extra Python packages or pip installs are required.
- Optional Esri imagery is a third-party online service and follows Esri terms.
+ Optional basemaps (Esri Imagery, Esri Topo, OpenStreetMap) are third-party online services and follow their terms. Scope a basemap to the project area (with buffer) or an Australian state to avoid loading the full world tile pyramid.
  This version is in beta.
 category=Vector
 homepage=https://getcollar.io/support/maps/collar-for-qgis
 tracker=https://github.com/getcollar/collar-qgis/issues
 repository=https://github.com/getcollar/collar-qgis
 icon=icon.png
-tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks
+tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks,basemap
 hasProcessingProvider=False
 server=False
 changelog=
+  0.5.0 - Timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps.
   0.4.4 - Remove the QGIS Experimental label while retaining Beta product status.
   0.4.3 - Use QGIS scoped enums required by QGIS 4 / Qt 6 plugin checks.
   0.4.2 - Beta release preparation: QGIS proxy-aware networking, release checks, and contributor test data.

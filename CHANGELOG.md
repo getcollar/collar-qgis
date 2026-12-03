@@ -3,6 +3,38 @@
 All notable changes to Collar for QGIS are recorded here. Version numbers match
 `collar_qgis/metadata.txt`.
 
+## 0.5.0
+
+- Stop automatic refresh while the connection is unavailable so timeout/413
+  failures no longer retry every refresh interval. Layers with missing or
+  duplicate `client_key` values are treated as dirty and skipped instead of
+  raising a Python error from the idle refresh timer.
+- Raise snapshot GET timeouts, surface clearer 413/timeout messages, and skip
+  failed layers within a load/refresh pass instead of restarting the whole batch.
+- Align publish categories with current Collar kinds: Work areas, Hazards,
+  Boundaries, Annotations, Markers / POIs, Other, plus managed Tracks.
+- Migrate legacy clearing/rehab local categories to Work areas on load/refresh.
+- Layer tree mirrors Collar Maps categories: project layers nest under
+  **Drill holes**, **Disturbance** (proposed pads/sumps + actual disturbance) and
+  **Project layers**; organisation-wide cloud vectors sit under
+  **Collar · Global layers** (nested by shared group name) and stay across projects.
+  Operational labels use **Drill holes** / **Actual disturbance**.
+- Tracks snapshots expose read-only Maps planning fields for inspection:
+  `visibility`, `disturbanceExcluded`, `plannedDisturbance`, `programId`,
+  POW/SDP codes (`approvals` / `clearances`), `lengthM` and `fulfilled`.
+  Organisation-wide sharing and disturbance planning stay managed in Collar Maps;
+  QGIS sync still only sends name, notes, type, stage, status and width.
+  Proposed tracks render dashed (by stage); type/stage/status use value maps.
+- Basemap choices: Esri World Imagery, Esri World Topographic, OpenStreetMap.
+  Add basemap always opens the options dialog (provider, scope, buffer).
+  Load layers applies saved basemap defaults without reopening that dialog.
+- Project-area basemaps use Collar project bounds from the API (holes + spatial
+  features) plus the buffer, instead of defaulting to Australia. Changing project
+  and loading again replaces the existing Collar basemap for the new extent.
+- Geographic scope also supports Australia or individual states/territories.
+  Raises XYZ `zmin` and zooms the canvas so the full world tile pyramid is not
+  loaded by default.
+
 ## 0.4.4
 
 - Set the QGIS Plugin Manager `experimental` flag to `False` so this stable

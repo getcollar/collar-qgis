@@ -12,6 +12,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDockWidget,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -31,13 +32,30 @@ from qgis.PyQt.QtWidgets import (
 
 from .auth import BrowserLogin, TokenStore
 from .basemaps import (
-    add_esri_basemap,
-    has_esri_basemap,
-    has_raster_basemap,
-    restore_esri_basemaps,
+    add_basemap as install_basemap,
+    credit_html,
+    has_managed_basemap,
+    restore_managed_basemaps,
     stop_imagery,
 )
-from .catalogue import OPERATIONAL_IDS, layer_features, separated_specs
+from .geo_scope import (
+    DEFAULT_BUFFER_KM,
+    DEFAULT_PROVIDER,
+    DEFAULT_SCOPE,
+    MAX_BUFFER_KM,
+    MIN_BUFFER_KM,
+)
+from .catalogue import (
+    EDITABLE_KIND_IDS,
+    EDITABLE_KINDS,
+    OPERATIONAL_IDS,
+    discovery_display_name,
+    is_global_layer,
+    layer_features,
+    migrate_category,
+    ordered_discovery_layers,
+    separated_specs,
+)
 from .layers import (
     add_features,
     apply_results,
@@ -47,6 +65,7 @@ from .layers import (
     default_style,
     dirty,
     export_vector,
+    migrate_connected_categories,
     pending,
     replace,
     snapshot,
@@ -54,18 +73,16 @@ from .layers import (
 from .move_review import MoveReview
 from .network import ORIGIN, request
 from .sync import batch_length
-from .ui import INTERVALS, SettingsDialog, brand_header, preferences, style
+from .ui import (
+    INTERVALS,
+    SettingsDialog,
+    brand_header,
+    fill_provider_combo,
+    fill_scope_combo,
+    preferences,
+    style,
+)
 from .uploads import FilePart
-
-EDITABLE_KINDS = [
-    ('managed_tracks', 'Tracks'),
-    ('clearing', 'Clearing areas'),
-    ('boundary', 'Boundaries'),
-    ('annotation', 'Annotations'),
-    ('marker', 'Markers / pegs'),
-    ('other', 'Other'),
-]
-EDITABLE_KIND_IDS = [item[0] for item in EDITABLE_KINDS]
 
 
 class CollarPlugin:
@@ -84,6 +101,8 @@ class CollarPlugin:
         self.move_review = None
         self.identity = None
         self.connection_state = 'disconnected'
+        self.refresh_paused = False
+        self.project_bounds = {}
 
     def initGui(self):
         self.action = QAction(
@@ -100,9 +119,9 @@ class CollarPlugin:
             self.publish_action, 'Collar', Qgis.LayerType.Vector, True
         )
         self.show()
-        QgsProject.instance().readProject.connect(restore_esri_basemaps)
-        QgsProject.instance().layersAdded.connect(restore_esri_basemaps)
-        restore_esri_basemaps()
+        QgsProject.instance().readProject.connect(restore_managed_basemaps)
+        QgsProject.instance().layersAdded.connect(restore_managed_basemaps)
+        restore_managed_basemaps()
 
     def show(self):
         if self.dock:
@@ -166,13 +185,11 @@ class CollarPlugin:
         self.layer_list = QListWidget()
         self.layer_list.setMinimumHeight(150)
         layout.addWidget(self.layer_list)
-        self.basemap_credit = QLabel(
-            '<a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9">Imagery © Esri, Maxar, Earthstar Geographics and the GIS User Community</a>'
-        )
+        self.basemap_credit = QLabel(credit_html())
         self.basemap_credit.setOpenExternalLinks(True)
         self.basemap_credit.setWordWrap(True)
         self.basemap_credit.setStyleSheet('font-size:10px')
-        self.basemap_credit.setVisible(has_esri_basemap())
+        self.basemap_credit.setVisible(has_managed_basemap())
         layout.addWidget(self.basemap_credit)
         self.controls = []
         presentation_row = None
@@ -278,20 +295,33 @@ class CollarPlugin:
             ('autoRefreshEnabled', self.preferences['enabled']),
             ('refreshSeconds', self.preferences['seconds']),
             ('includeBasemap', self.preferences['basemap']),
+            ('basemapProvider', self.preferences['basemapProvider']),
+            ('basemapScope', self.preferences['basemapScope']),
+            ('basemapBufferKm', self.preferences['basemapBufferKm']),
         ]:
             self.preferences_store.setValue('collar/' + key, value)
         self.configure_refresh()
         self.status.setText('Plugin settings saved.')
 
     def configure_refresh(self):
-        enabled = self.preferences['enabled']
-        self.refresh_summary.setText(
-            'Automatic refresh · Every ' + dict(INTERVALS)[self.preferences['seconds']]
-            if enabled
-            else 'Automatic refresh off · Refresh layers manually'
-        )
+        enabled = self.preferences['enabled'] and not self.refresh_paused
+        if self.refresh_paused:
+            self.refresh_summary.setText(
+                'Automatic refresh paused after a connection issue · Refresh layers manually to resume'
+            )
+        elif enabled:
+            self.refresh_summary.setText(
+                'Automatic refresh · Every ' + dict(INTERVALS)[self.preferences['seconds']]
+            )
+        else:
+            self.refresh_summary.setText('Automatic refresh off · Refresh layers manually')
         self.timer.stop()
-        if enabled and self.connection_state in ('connected', 'issue'):
+        # Never auto-refresh while disconnected, expired, or in issue — that caused timeout loops.
+        if (
+            self.preferences['enabled']
+            and not self.refresh_paused
+            and self.connection_state == 'connected'
+        ):
             self.timer.start(self.preferences['seconds'] * 1000)
 
     def update_connection(self, state):
@@ -319,6 +349,10 @@ class CollarPlugin:
         self.account_email.setVisible(bool(user.get('email')))
         if state == 'expired':
             self.status.setText('Your session has expired. Sign out, then connect again.')
+        # Pause auto-refresh on failures/disconnects. Successful calls may restore the
+        # Connected badge without clearing the pause — manual Refresh / a clean load does.
+        if state in ('issue', 'expired', 'disconnected'):
+            self.refresh_paused = True
         self.configure_refresh()
 
     def fetch_identity(self):
@@ -326,6 +360,7 @@ class CollarPlugin:
 
         def loaded(result):
             self.identity = result['user']
+            self.refresh_paused = False
             self.update_connection('connected')
             self.fetch_organisations()
 
@@ -356,7 +391,7 @@ class CollarPlugin:
         self.status.setText(text)
         self.iface.messageBar().pushWarning('Collar', text)
 
-    def call(self, method, path, body, done, anonymous=False):
+    def call(self, method, path, body, done, anonymous=False, on_error=None):
         token = None if anonymous else self.store.read()
         if not anonymous and not token:
             if self.store.auth_id:
@@ -375,15 +410,27 @@ class CollarPlugin:
             if self.closed or generation != self.generation:
                 return
             if error:
-                if not anonymous and getattr(task, 'http_status', None) == 401:
+                status = getattr(task, 'http_status', None)
+                if not anonymous and status == 401:
                     self.update_connection('expired')
-                elif not anonymous and getattr(task, 'connection_error', False):
+                elif not anonymous and (
+                    getattr(task, 'connection_error', False) or status in (408, 413, 500, 502, 503, 504)
+                ):
                     self.update_connection('issue')
                 self.progress.setRange(0, 0)
+                if on_error:
+                    try:
+                        on_error(error, task)
+                        return
+                    except Exception as failure:
+                        self.error(str(failure))
+                        return
                 self.error(error)
             else:
                 try:
-                    if not anonymous and self.identity:
+                    if not anonymous and self.identity and self.connection_state != 'expired':
+                        # Restore the Connected badge, but keep refresh_paused if set so
+                        # a single success mid-batch cannot restart the timeout loop.
                         self.update_connection('connected')
                     done(result)
                 except Exception as failure:
@@ -440,8 +487,11 @@ class CollarPlugin:
         def loaded(rows):
             self.projects.blockSignals(True)
             self.projects.clear()
+            self.project_bounds = {}
             for row in rows:
                 self.projects.addItem(row['name'], row['id'])
+                if isinstance(row.get('bounds'), dict):
+                    self.project_bounds[row['id']] = row['bounds']
             self.projects.blockSignals(False)
             if rows:
                 self.discover()
@@ -468,15 +518,21 @@ class CollarPlugin:
                 'trackStyles': result.get('trackStyles', {}),
             }
             self.layer_list.clear()
-            for layer in [part for spec in result['layers'] for part in separated_specs(spec)]:
+            for layer in ordered_discovery_layers(result['layers']):
                 suffix = ''
+                display = discovery_display_name(layer)
                 if layer['id'] == 'managed_tracks':
                     suffix = ' · editable' if layer['editable'] else ' · published read only'
                 elif not layer['editable']:
                     suffix = ' · read only'
-                item = QListWidgetItem(layer['name'] + suffix)
+                item = QListWidgetItem(display + suffix)
                 item.setData(Qt.ItemDataRole.UserRole, layer)
-                checked = layer['id'] in OPERATIONAL_IDS or layer['id'] == 'managed_tracks'
+                checked = (
+                    layer['id'] in OPERATIONAL_IDS
+                    or layer['id'] == 'managed_tracks'
+                    or layer['id'] == 'marker'
+                    or is_global_layer(layer)
+                )
                 item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 self.layer_list.addItem(item)
             self.set_busy(False)
@@ -497,32 +553,69 @@ class CollarPlugin:
             self.error('Select at least one layer')
             return
         self.set_busy(True)
+        failures = []
+        total = len(selected)
+        self.progress.setRange(0, total)
+        self.progress.setValue(0)
 
         def next_layer():
             if not selected:
                 self.set_busy(False)
+                migrate_connected_categories(
+                    self.organisations.currentData(), self.projects.currentData()
+                )
                 if OPERATIONAL_IDS.issubset(
                     {layer.customProperty('collar/category') for layer in self.scoped_layers()}
                 ):
                     for layer in list(self.scoped_layers()):
                         archive_combined_layer(layer)
-                if self.preferences['basemap'] and not has_raster_basemap():
-                    self.add_basemap()
-                self.notify('Project layers loaded')
+                if self.preferences['basemap']:
+                    # Apply saved basemap prefs after load (no dialog). Add basemap prompts.
+                    self.add_basemap(prompt=False)
+                if failures:
+                    self.refresh_paused = True
+                    self.update_connection('issue')
+                    self.error(
+                        'Loaded with {} layer failure(s). Automatic refresh is paused. '
+                        'Fix the connection or narrow large layers, then Refresh. First error: {}'.format(
+                            len(failures), failures[0]
+                        )
+                    )
+                else:
+                    self.refresh_paused = False
+                    if self.identity:
+                        self.update_connection('connected')
+                    self.notify('Project layers loaded')
                 return
             spec = selected.pop(0)
+            done = total - len(selected)
+            self.progress.setValue(max(0, done - 1))
+            self.status.setText('Loading {}…'.format(discovery_display_name(spec)))
+            matched = migrate_category(spec['id'])
+            # Global layers are organisation-wide — skip if already loaded for this org.
+            candidates = (
+                connected_layers(self.organisations.currentData())
+                if is_global_layer(spec)
+                else self.scoped_layers()
+            )
             if any(
-                layer.customProperty('collar/category') == spec['id']
-                for layer in self.scoped_layers()
+                migrate_category(layer.customProperty('collar/category')) == matched
+                for layer in candidates
             ):
                 next_layer()
                 return
 
             def loaded(collection):
                 self.install(spec, collection['features'])
+                self.progress.setValue(done)
                 next_layer()
 
-            self.call('GET', spec['source'], None, loaded)
+            def failed(error, _task):
+                failures.append(discovery_display_name(spec) + ': ' + error)
+                self.progress.setValue(done)
+                next_layer()
+
+            self.call('GET', spec['source'], None, loaded, on_error=failed)
 
         next_layer()
 
@@ -531,6 +624,8 @@ class CollarPlugin:
             return [
                 layer for part in separated_specs(spec) for layer in self.install(part, features)
             ]
+        spec = dict(spec)
+        spec['id'] = migrate_category(spec['id'])
         features = layer_features(spec, features)
         groups = {}
         for feature in features:
@@ -541,7 +636,9 @@ class CollarPlugin:
                 empty = spec['geometry']
             elif spec['id'] == 'managed_tracks':
                 empty = 'LineString'
-            elif spec['id'] in ['clearing', 'boundary', 'work_area', 'rehab_area']:
+            elif spec['id'] in ['boundary', 'work_area', 'hazard']:
+                empty = 'Polygon'
+            elif spec['id'] in ['clearing', 'rehab_area']:
                 empty = 'Polygon'
             else:
                 empty = 'Point'
@@ -552,7 +649,7 @@ class CollarPlugin:
                 (
                     layer
                     for layer in self.scoped_layers()
-                    if layer.customProperty('collar/category') == spec['id']
+                    if migrate_category(layer.customProperty('collar/category')) == spec['id']
                     and layer.customProperty('collar/geometry') == geometry
                 ),
                 None,
@@ -570,6 +667,8 @@ class CollarPlugin:
                 installed.append(existing)
                 continue
             name = spec['name'] if spec.get('geometry') else spec['name'] + ' · ' + geometry
+            if is_global_layer(spec) and spec.get('groupName') and '·' not in name:
+                name = spec['groupName'] + ' · ' + name
             layer = create_layer(
                 name,
                 geometry,
@@ -580,10 +679,14 @@ class CollarPlugin:
                 spec['editable'],
                 self.projects.currentText(),
                 self.style_config,
+                scope=spec.get('scope') or 'project',
+                group_name=spec.get('groupName'),
             )
             layer.setCustomProperty('collar/source', spec['source'])
             if spec.get('entityType'):
                 layer.setCustomProperty('collar/entity_type', spec['entityType'])
+            if spec.get('homeProjectId'):
+                layer.setCustomProperty('collar/home_project', spec['homeProjectId'])
             if publishing:
                 layer.setCustomProperty('collar/baseline', '{}')
             installed.append(layer)
@@ -592,10 +695,24 @@ class CollarPlugin:
     def refresh(self, automatic=False):
         if self.busy:
             return
+        if not automatic:
+            self.refresh_paused = False
+            if self.connection_state == 'issue':
+                # Manual refresh is the recovery path after backoff.
+                self.connection_state = 'connected'
+                self.configure_refresh()
         layers = self.scoped_layers()
+        migrate_connected_categories(
+            self.organisations.currentData(), self.projects.currentData()
+        )
         eligible = [layer for layer in layers if not dirty(layer)]
         skipped = len(layers) - len(eligible)
+        failures = []
         self.set_busy(True)
+        total = len(eligible)
+        if total:
+            self.progress.setRange(0, total)
+            self.progress.setValue(0)
 
         def next_layer():
             if not eligible:
@@ -603,6 +720,20 @@ class CollarPlugin:
                 self.last_sync.setText(
                     'Last refreshed: ' + datetime.now(timezone.utc).strftime('%H:%M UTC')
                 )
+                if failures:
+                    self.refresh_paused = True
+                    self.update_connection('issue')
+                    self.status.setText(
+                        'Refresh stopped after {} failure(s); automatic refresh paused. {}'.format(
+                            len(failures), failures[0]
+                        )
+                    )
+                    if not automatic:
+                        self.error(self.status.text())
+                    return
+                self.refresh_paused = False
+                if self.identity:
+                    self.update_connection('connected')
                 self.status.setText(
                     'Refresh complete'
                     + (' · {} layer(s) kept with local edits'.format(skipped) if skipped else '')
@@ -611,9 +742,13 @@ class CollarPlugin:
                     self.notify(self.status.text())
                 return
             layer = eligible.pop(0)
+            done = total - len(eligible)
+            self.progress.setValue(max(0, done - 1))
+            self.status.setText('Refreshing {}…'.format(layer.name()))
 
             def loaded(collection):
                 if dirty(layer):
+                    self.progress.setValue(done)
                     next_layer()
                     return
                 if layer.customProperty('collar/category') == 'operational' and layer.readOnly():
@@ -622,6 +757,7 @@ class CollarPlugin:
                         collection['features'],
                     )
                     archive_combined_layer(layer)
+                    self.progress.setValue(done)
                     next_layer()
                     return
                 spec = {
@@ -634,22 +770,38 @@ class CollarPlugin:
                     if f['geometry']['type'] == layer.customProperty('collar/geometry')
                 ]
                 replace(layer, features)
+                self.progress.setValue(done)
                 next_layer()
 
-            self.call('GET', layer.customProperty('collar/source'), None, loaded)
+            def failed(error, _task):
+                # Skip the failed source for this pass; do not restart the whole batch.
+                failures.append(layer.name() + ': ' + error)
+                self.progress.setValue(done)
+                next_layer()
+
+            self.call('GET', layer.customProperty('collar/source'), None, loaded, on_error=failed)
 
         next_layer()
 
     def auto_refresh(self):
         if (
             self.preferences['enabled']
-            and self.connection_state in ('connected', 'issue')
+            and not self.refresh_paused
+            and self.connection_state == 'connected'
             and self.store.auth_id
             and self.projects.currentData()
             and not self.busy
             and self.move_review is None
         ):
-            self.refresh(automatic=True)
+            try:
+                self.refresh(automatic=True)
+            except Exception as error:
+                # Never surface a Python traceback from the idle timer.
+                self.refresh_paused = True
+                self.update_connection('issue')
+                self.status.setText(
+                    'Automatic refresh paused. {}'.format(error)
+                )
 
     def update_count(self):
         if self.busy:
@@ -1158,11 +1310,127 @@ class CollarPlugin:
             'DELETE', '/api/v1/maps/gis/uploads/' + quote(upload_id, safe=''), None, cancelled
         )
 
-    def add_basemap(self):
+    def current_project_bounds(self):
+        project_id = self.projects.currentData()
+        return self.project_bounds.get(project_id) if project_id else None
+
+    def basemap_options(self, prompt=True):
+        provider = self.preferences.get('basemapProvider', DEFAULT_PROVIDER)
+        scope = self.preferences.get('basemapScope', DEFAULT_SCOPE)
+        buffer_km = self.preferences.get('basemapBufferKm', DEFAULT_BUFFER_KM)
+        if not prompt:
+            return provider, scope, buffer_km
+        dialog = QDialog(self.dock)
+        dialog.setWindowTitle('Choose Collar basemap')
+        dialog.setStyleSheet(style())
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(
+            QLabel(
+                'Choose provider and geographic scope before the basemap is added. '
+                'Collar credentials are never sent to tile providers.'
+            )
+        )
+        bounds = self.current_project_bounds()
+        if bounds:
+            layout.addWidget(
+                QLabel(
+                    'Selected project bounds from Collar: '
+                    '{:.4f}, {:.4f} → {:.4f}, {:.4f} (WGS84).'.format(
+                        bounds['minLng'],
+                        bounds['minLat'],
+                        bounds['maxLng'],
+                        bounds['maxLat'],
+                    )
+                )
+            )
+        else:
+            layout.addWidget(
+                QLabel(
+                    'No Collar project bounds are available yet. Prefer Australia or a state '
+                    'scope, or load project layers first and try again.'
+                )
+            )
+        provider_box = QComboBox()
+        fill_provider_combo(provider_box)
+        provider_box.setCurrentIndex(max(0, provider_box.findData(provider)))
+        layout.addWidget(QLabel('Provider'))
+        layout.addWidget(provider_box)
+        scope_box = QComboBox()
+        fill_scope_combo(scope_box)
+        # Default to project area when Collar bounds exist; otherwise keep the last choice.
+        if bounds and scope_box.findData('project') >= 0:
+            scope_box.setCurrentIndex(scope_box.findData('project'))
+        else:
+            scope_box.setCurrentIndex(max(0, scope_box.findData(scope)))
+        layout.addWidget(QLabel('Geographic scope'))
+        layout.addWidget(scope_box)
+        buffer_box = QDoubleSpinBox()
+        buffer_box.setRange(MIN_BUFFER_KM, MAX_BUFFER_KM)
+        buffer_box.setDecimals(0)
+        buffer_box.setSuffix(' km')
+        buffer_box.setSingleStep(5)
+        buffer_box.setValue(buffer_km)
+        layout.addWidget(QLabel('Project-area buffer (left/right/up/down when scope is Project area)'))
+        layout.addWidget(buffer_box)
+        hint = QLabel(
+            'Project area uses the selected Collar project’s hole and feature bounds, plus the buffer. '
+            'Loading another project replaces the existing Collar basemap with one scoped to that project.'
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        provider = provider_box.currentData()
+        scope = scope_box.currentData()
+        buffer_km = buffer_box.value()
+        self.preferences['basemapProvider'] = provider
+        self.preferences['basemapScope'] = scope
+        self.preferences['basemapBufferKm'] = buffer_km
+        for key, value in [
+            ('basemapProvider', provider),
+            ('basemapScope', scope),
+            ('basemapBufferKm', buffer_km),
+        ]:
+            self.preferences_store.setValue('collar/' + key, value)
+        return provider, scope, buffer_km
+
+    def add_basemap(self, _checked=False, *, prompt=True):
+        # QPushButton.clicked emits a checked bool; keep prompt keyword-only.
+        options = self.basemap_options(prompt=prompt)
+        if not options:
+            return
+        provider, scope, buffer_km = options
         try:
-            add_esri_basemap()
+            layer = install_basemap(
+                provider_id=provider,
+                scope_id=scope,
+                buffer_km=buffer_km,
+                organisation=self.organisations.currentData(),
+                project=self.projects.currentData(),
+                canvas=self.iface.mapCanvas(),
+                api_bounds=self.current_project_bounds(),
+                replace_existing=True,
+            )
+            self.basemap_credit.setText(credit_html(provider))
             self.basemap_credit.show()
-            self.notify('Esri imagery basemap added. You can change or remove it in QGIS.')
+            replaced = layer.customProperty('collar/basemap_project') == self.projects.currentData()
+            self.notify(
+                layer.name()
+                + (' updated' if replaced else ' added')
+                + ' · scoped to '
+                + (
+                    'project area (+{} km)'.format(int(buffer_km))
+                    if scope == 'project'
+                    else scope.replace('_', ' ')
+                )
+                + '.'
+            )
         except Exception as error:
             self.error(str(error))
 
@@ -1327,8 +1595,8 @@ class CollarPlugin:
 
     def unload(self):
         self.closed = True
-        QgsProject.instance().readProject.disconnect(restore_esri_basemaps)
-        QgsProject.instance().layersAdded.disconnect(restore_esri_basemaps)
+        QgsProject.instance().readProject.disconnect(restore_managed_basemaps)
+        QgsProject.instance().layersAdded.disconnect(restore_managed_basemaps)
         stop_imagery()
         if self.move_review:
             self.move_review.dispose()

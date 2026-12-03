@@ -5,6 +5,32 @@ import json
 import uuid
 
 TRACK_ATTRIBUTE_KEYS = ('name', 'notes', 'type', 'stage', 'status', 'widthM')
+# Surfaced read-only from Collar Maps; never included in QGIS sync attributes.
+TRACK_MAPS_ONLY_KEYS = (
+    'visibility',
+    'disturbanceExcluded',
+    'plannedDisturbance',
+    'programId',
+    'approvals',
+    'clearances',
+    'lengthM',
+    'fulfilled',
+)
+
+
+def link_codes(value):
+    """Flatten Maps approval/clearance link objects to a readable code list."""
+    if not isinstance(value, list):
+        return None
+    parts = []
+    for item in value:
+        if isinstance(item, dict):
+            code = item.get('code') or item.get('id')
+            if code:
+                parts.append(str(code))
+        elif item is not None and str(item) not in ('', 'NULL'):
+            parts.append(str(item))
+    return ', '.join(parts) if parts else None
 
 
 def canonical(value):
@@ -83,6 +109,7 @@ def acknowledge(baseline, submitted, results):
         if change['action'] == 'delete':
             updated.pop(key, None)
         else:
+            previous = updated.get(key) or {}
             row = {
                 'id': result['id'],
                 'revision': result['revision'],
@@ -91,6 +118,12 @@ def acknowledge(baseline, submitted, results):
                 'geometry': change['geometry'],
                 **change['attributes'],
             }
+            # Keep Maps-only track fields in the baseline until the next refresh.
+            for field in TRACK_MAPS_ONLY_KEYS:
+                if field in previous and field not in row:
+                    row[field] = previous[field]
+            if 'client_key' in previous:
+                row['client_key'] = previous['client_key']
             updated[key] = row
     return updated
 

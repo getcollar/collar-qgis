@@ -14,8 +14,18 @@ No pip packages are required. An active Collar organisation account is required.
 
 1. Choose **Connect to Collar** and sign in in your browser.
 2. Select an organisation and project, then **Load layers**.
+   Optional basemaps (Esri Imagery, Esri Topo, OpenStreetMap) can be scoped to the
+   project area (default 50 km buffer), Australia, or a state in Settings.
 3. Edit supported layers with normal QGIS tools, save the project, then **Sync changes to Collar**.
+   Publish categories include Work areas, Hazards, Boundaries, Annotations, Markers / POIs and Tracks.
+   The layer tree mirrors Maps: **Drill holes**, **Disturbance**, **Project layers**,
+   and organisation-wide **Collar · Global layers** (nested by shared group name).
+   Organisation-shared tracks stay in the Tracks layer (not the Global layers group).
+   Visibility, disturbance exclusion, planned disturbance and POW/SDP links are
+   visible read-only — edit sharing and planning in Collar Maps. Proposed tracks
+   draw dashed so they are distinct from actual.
 4. Use **Publish to Collar** for prepared vectors or GeoTIFF imagery.
+   After a connection timeout, automatic refresh pauses until you refresh or reconnect.
 
 Full usage guides:
 

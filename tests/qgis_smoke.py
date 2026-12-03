@@ -186,12 +186,19 @@ settings.interval.setCurrentIndex(settings.interval.findData(300))
 settings.basemap.setChecked(False)
 settings.accept()
 assert plugin.timer.interval() == 300000
-assert preferences(plugin.preferences_store) == {'enabled': True, 'seconds': 300, 'basemap': False}
-assert set(plugin.preferences_store.data) == {
+prefs = preferences(plugin.preferences_store)
+assert prefs['enabled'] is True and prefs['seconds'] == 300 and prefs['basemap'] is False
+assert prefs['basemapProvider'] == 'esri_imagery'
+assert prefs['basemapScope'] == 'project'
+assert prefs['basemapBufferKm'] == 50
+assert {
     'collar/autoRefreshEnabled',
     'collar/refreshSeconds',
     'collar/includeBasemap',
-}
+    'collar/basemapProvider',
+    'collar/basemapScope',
+    'collar/basemapBufferKm',
+}.issubset(set(plugin.preferences_store.data))
 plugin.show_settings()
 settings.enabled.setChecked(False)
 settings.accept()
@@ -236,9 +243,14 @@ plugin.call('GET', '/api/v1/me', None, lambda result: None)
 tasks[-1].connection_error = True
 callbacks[-1](None, 'Could not reach Collar.')
 assert plugin.connection_state == 'issue' and plugin.connect_button.isHidden()
+assert plugin.refresh_paused and not plugin.timer.isActive()
 plugin.call('GET', '/api/v1/me', None, lambda result: None)
 callbacks[-1]({}, None)
 assert plugin.connection_state == 'connected'
+assert plugin.refresh_paused and not plugin.timer.isActive()
+plugin.refresh_paused = False
+plugin.configure_refresh()
+assert plugin.timer.isActive()
 plugin_module.request = lambda method, path, token, organisation, body, callback: callback({}, None)
 plugin.signout()
 plugin_module.request = original_request
@@ -288,7 +300,7 @@ assert loaded.editFormConfig().readOnly(loaded.fields().indexFromName('revision'
 from qgis.core import Qgis
 from qgis.PyQt.QtGui import QColor
 
-from collar_qgis.basemaps import add_esri_basemap, has_raster_basemap
+from collar_qgis.basemaps import add_basemap, has_raster_basemap
 from collar_qgis.layers import archive_combined_layer, connected_layers
 
 loaded.setCustomProperty('collar/managed', False)
@@ -521,7 +533,7 @@ from qgis.core import QgsProviderRegistry
 assert 'wms' in QgsProviderRegistry.instance().providerList(), (
     'Load the QGIS provider plugins for the XYZ basemap test'
 )
-basemap = add_esri_basemap()
+basemap = add_basemap(provider_id='esri_imagery', scope_id='australia')
 assert basemap.isValid() and has_raster_basemap()
 assert basemap.providerType() == 'wms'
 assert 'authcfg' not in basemap.source() and 'token' not in basemap.source()
@@ -529,7 +541,7 @@ assert 'Esri' in basemap.metadata().rights()[0]
 assert 'Esri' in basemap.serverProperties().attribution()
 assert root.children()[-1].layerId() == basemap.id()
 assert root.customLayerOrder()[-1].id() == basemap.id()
-assert add_esri_basemap().id() == basemap.id()
+assert add_basemap(provider_id='esri_imagery', scope_id='australia').id() == basemap.id()
 assert (
     len(
         [
@@ -571,11 +583,22 @@ def synthetic_tile(z, x, y):
     return tile_bytes
 
 
+imagery.set_min_zoom(0)
 cache = imagery.TileCache(synthetic_tile)
 # At z2 x3 y2, the source is the lower-right quadrant of the z0 tile.
 result = QImage.fromData(cache.tile(2, 3, 2))
 assert result.pixelColor(128, 128).name() == '#ffff00'
 assert fetches == [(2, 3, 2), (1, 1, 1), (0, 0, 0)]
+imagery.set_min_zoom(5)
+fetches.clear()
+try:
+    cache.tile(6, 32, 32)
+    raise AssertionError('Scoped min zoom should stop parent walk before world tiles')
+except imagery.MissingTile:
+    assert fetches and min(z for z, _x, _y in fetches) >= 5
+    assert 0 not in {z for z, _x, _y in fetches}
+fetches.clear()
+imagery.set_min_zoom(0)
 fetches.clear()
 assert QImage.fromData(cache.tile(2, 3, 2)).pixelColor(128, 128).name() == '#ffff00'
 assert fetches == []  # Both missing levels and the parent were cached.

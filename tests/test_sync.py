@@ -153,3 +153,86 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(pending[0][1]['attributes']['type'], 'drill_access')
         self.assertEqual(pending[0][1]['attributes']['stage'], 'proposed')
         self.assertEqual(pending[0][1]['attributes']['widthM'], 5.0)
+
+    def test_maps_only_track_fields_never_sync(self):
+        before = {
+            't': feature(
+                kind='managed_tracks',
+                type='access_track',
+                stage='proposed',
+                status='published',
+                widthM=4,
+                visibility='project',
+                disturbanceExcluded=False,
+                plannedDisturbance=True,
+                programId='prog_1',
+                approvals='POW-1',
+                clearances='SDP-1',
+                lengthM=120.5,
+                fulfilled=False,
+            )
+        }
+        current = {
+            't': feature(
+                kind='managed_tracks',
+                type='access_track',
+                stage='proposed',
+                status='published',
+                widthM=4,
+                visibility='organisation',
+                disturbanceExcluded=True,
+                plannedDisturbance=False,
+                programId='prog_2',
+                approvals='POW-2',
+                clearances='SDP-2',
+                lengthM=200,
+                fulfilled=True,
+            )
+        }
+        self.assertEqual(sync.changes_between(before, current, {}), [])
+        submitted = sync.changes_between(
+            before,
+            {
+                't': feature(
+                    kind='managed_tracks',
+                    type='haul_road',
+                    stage='proposed',
+                    status='published',
+                    widthM=6,
+                    visibility='organisation',
+                    plannedDisturbance=True,
+                    programId='prog_1',
+                    approvals='POW-1',
+                )
+            },
+            {},
+        )
+        after = sync.acknowledge(
+            before,
+            submitted,
+            [
+                {
+                    'changeId': submitted[0][1]['changeId'],
+                    'status': 'applied',
+                    'id': 't',
+                    'revision': 2,
+                }
+            ],
+        )
+        self.assertEqual(after['t']['type'], 'haul_road')
+        self.assertEqual(after['t']['widthM'], 6.0)
+        self.assertEqual(after['t']['visibility'], 'project')
+        self.assertEqual(after['t']['plannedDisturbance'], True)
+        self.assertEqual(after['t']['programId'], 'prog_1')
+        self.assertEqual(after['t']['approvals'], 'POW-1')
+        self.assertNotIn('visibility', submitted[0][1]['attributes'])
+        self.assertNotIn('plannedDisturbance', submitted[0][1]['attributes'])
+        self.assertNotIn('programId', submitted[0][1]['attributes'])
+
+    def test_link_codes_prefer_display_codes(self):
+        self.assertEqual(
+            sync.link_codes([{'id': 'a1', 'code': 'POW-1'}, {'id': 'a2', 'code': None}]),
+            'POW-1, a2',
+        )
+        self.assertIsNone(sync.link_codes(None))
+        self.assertIsNone(sync.link_codes([]))

@@ -6,11 +6,12 @@ from qgis.core import QgsApplication, QgsBlockingNetworkRequest, QgsFeedback, Qg
 from qgis.PyQt.QtCore import QByteArray, QUrl
 from qgis.PyQt.QtNetwork import QNetworkRequest
 
+from .http_messages import GET_TIMEOUT_MS, WRITE_TIMEOUT_MS, format_http_error
 from .uploads import FilePart
 
 ORIGIN = 'https://app.getcollar.io'
 MAX_RESPONSE = 32 * 1024 * 1024
-USER_AGENT = b'Collar for QGIS/0.4.4'
+USER_AGENT = b'Collar for QGIS/0.5.0'
 
 
 def _attribute(name):
@@ -32,7 +33,7 @@ def _error_code(name):
 
 
 class RequestTask(QgsTask):
-    def __init__(self, method, path, token, organisation, body, callback):
+    def __init__(self, method, path, token, organisation, body, callback, timeout_ms=None):
         super().__init__('Collar: ' + method, QgsTask.Flag.CanCancel)
         if not path.startswith('/api/') or path.startswith('//') or '#' in path:
             raise ValueError('Invalid Collar API path')
@@ -43,6 +44,9 @@ class RequestTask(QgsTask):
         self.http_status = None
         self.connection_error = False
         self.feedback = QgsFeedback()
+        if timeout_ms is None:
+            timeout_ms = GET_TIMEOUT_MS if method == 'GET' else WRITE_TIMEOUT_MS
+        self.timeout_ms = int(timeout_ms)
 
     def cancel(self):
         self.feedback.cancel()
@@ -57,7 +61,7 @@ class RequestTask(QgsTask):
             _attribute('RedirectPolicyAttribute'),
             _redirect_policy('ManualRedirectPolicy'),
         )
-        request.setTransferTimeout(45_000)
+        request.setTransferTimeout(self.timeout_ms)
         if self.token:
             request.setRawHeader(b'Authorization', ('Bearer ' + self.token).encode('utf-8'))
         if self.organisation:
@@ -118,18 +122,14 @@ class RequestTask(QgsTask):
                     self.connection_error = True
                     self.error = (
                         'Could not reach Collar. Local edits are retained; '
-                        'check your connection and try again.'
+                        'check your connection and try again. Automatic refresh is paused until you refresh or reconnect.'
                     )
                     return False
                 try:
                     message = json.loads(payload[:8192]).get('message', 'Request rejected')
                 except (ValueError, AttributeError):
                     message = 'Request rejected'
-                self.error = (
-                    'Session expired. Sign out, then connect to Collar again.'
-                    if self.http_status == 401
-                    else str(message)
-                )
+                self.error = format_http_error(self.http_status, str(message))
                 return False
             self.result = json.loads(payload) if payload else None
             return True
@@ -141,7 +141,7 @@ class RequestTask(QgsTask):
                 'Request cancelled'
                 if self.isCanceled()
                 else 'Could not reach Collar. Local edits are retained; '
-                'check your connection and try again.'
+                'check your connection and try again. Automatic refresh is paused until you refresh or reconnect.'
             )
         finally:
             self.token = None
@@ -159,7 +159,7 @@ class RequestTask(QgsTask):
             self.callback = None
 
 
-def request(method, path, token, organisation, body, callback):
-    task = RequestTask(method, path, token, organisation, body, callback)
+def request(method, path, token, organisation, body, callback, timeout_ms=None):
+    task = RequestTask(method, path, token, organisation, body, callback, timeout_ms=timeout_ms)
     QgsApplication.taskManager().addTask(task)
     return task

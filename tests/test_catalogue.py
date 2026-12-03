@@ -3,7 +3,16 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collar_qgis.catalogue import OPERATIONAL_LAYERS, layer_features, separated_specs
+from collar_qgis.catalogue import (
+    OPERATIONAL_LAYERS,
+    discovery_display_name,
+    is_global_layer,
+    is_project_cloud_layer,
+    layer_features,
+    ordered_discovery_layers,
+    project_tree_subgroup,
+    separated_specs,
+)
 
 POLYGON = {
     'type': 'Polygon',
@@ -49,3 +58,41 @@ class CatalogueTests(unittest.TestCase):
             'properties': {'rigCode': 'custom reference value'},
         }
         self.assertEqual(layer_features({'id': 'cloud:custom'}, [feature]), [feature])
+
+    def test_global_layers_are_labelled_and_ordered_after_project_layers(self):
+        layers = [
+            {'id': 'cloud:g2', 'name': 'Tenements', 'scope': 'organisation', 'groupName': 'Legal'},
+            {'id': 'holes', 'name': 'Drillholes', 'editable': False},
+            {'id': 'managed_tracks', 'name': 'Tracks', 'editable': True},
+            {'id': 'cloud:p1', 'name': 'Pads', 'scope': 'project'},
+            {'id': 'disturbance', 'name': 'Recorded disturbance', 'editable': False},
+            {
+                'id': 'cloud:g1',
+                'name': 'Main roads',
+                'scope': 'organisation',
+                'groupName': 'Infrastructure',
+            },
+        ]
+        ordered = ordered_discovery_layers(layers)
+        self.assertEqual(
+            [row['id'] for row in ordered],
+            ['holes', 'disturbance', 'managed_tracks', 'cloud:p1', 'cloud:g1', 'cloud:g2'],
+        )
+        self.assertTrue(is_global_layer(ordered[4]))
+        self.assertTrue(is_project_cloud_layer(ordered[3]))
+        self.assertEqual(
+            discovery_display_name(ordered[4]),
+            'Global layers · Infrastructure · Main roads',
+        )
+        self.assertEqual(discovery_display_name(ordered[3]), 'Project layers · Pads')
+        self.assertEqual(discovery_display_name(ordered[0]), 'Drill holes')
+        self.assertEqual(
+            discovery_display_name(ordered[1]),
+            'Disturbance · Actual disturbance',
+        )
+        self.assertEqual(discovery_display_name({'id': 'marker', 'name': 'Markers / pegs'}), 'Markers / POIs')
+        self.assertEqual(project_tree_subgroup('holes'), 'Drill holes')
+        self.assertEqual(project_tree_subgroup('proposed_pad'), 'Disturbance')
+        self.assertEqual(project_tree_subgroup('cloud:p1'), 'Project layers')
+        self.assertIsNone(project_tree_subgroup('managed_tracks'))
+        self.assertIsNone(project_tree_subgroup('cloud:g1', 'organisation'))

@@ -8,7 +8,7 @@ reviewed spatial edits and publishing for exploration and drilling teams.
 | --- | --- |
 | **QGIS** | 3.40 – 4.x (Windows, macOS, Linux) |
 | **Licence** | [GPL-2.0-or-later](LICENSE) |
-| **Status** | Beta (`0.4.4`) |
+| **Status** | Beta (`0.5.0`) |
 | **Homepage / usage** | https://getcollar.io/support/maps/collar-for-qgis |
 | **Product page** | https://getcollar.io/integrations/qgis |
 | **Issues** | https://github.com/getcollar/collar-qgis/issues |
@@ -28,7 +28,7 @@ No pip packages or separate runtime dependencies are required beyond QGIS itself
 
 ```sh
 python3 scripts/package.py
-# → dist/collar_qgis-0.4.4.zip
+# → dist/collar_qgis-0.5.0.zip
 ```
 
 Then install that ZIP in QGIS as above. Use only builds you trust.
@@ -48,7 +48,9 @@ When the plugin is accepted on [plugins.qgis.org](https://plugins.qgis.org/), in
    identities survive restarts.
 5. Select **Sync changes to Collar**, review creates/updates/deletions and confirm.
    Automatic refresh defaults to every two minutes and skips editing sessions or pending changes.
-   Open **Settings** to change its frequency, disable it, or choose whether to include imagery.
+   After connection failures or timeouts it pauses until you refresh or reconnect.
+   Open **Settings** to change its frequency, disable it, or configure basemap provider,
+   geographic scope (project area / Australia / state) and project buffer (default 50 km).
 6. Conflicts retain the local copy and open a local-versus-Collar comparison. Review it before
    **Review conflicts / reload layer**. Reload requires confirmation and discards the active
    layer’s local edits. There is no permission-bypassing force overwrite.
@@ -60,13 +62,27 @@ Multiple project groups can coexist in one QGIS workspace. Select the correct or
 before reconnecting a saved working copy. QGIS keeps your layer renderers, labels, visibility
 and tree placement when refreshing.
 
+## Layer groups
+
+Loaded layers follow the same categories as Collar Maps:
+
+- **Drill holes** — hole markers
+- **Disturbance** — proposed pads/sumps and actual disturbance
+- **Tracks** and editable field features (work areas, boundaries, hazards, markers / POIs, …)
+- **Project layers** — project-scoped cloud reference vectors
+- **Collar · Global layers** — organisation-wide cloud vectors (nested by shared group name)
+
 ## Managed Tracks
 
 Discovery exposes a single **Tracks** layer backed by Collar managed tracks:
 
 - Load published project tracks (and your editable private drafts when you can edit).
-- Style by track type (Access / Drill Access / Haul Road / Walking / Other).
+  Organisation-shared tracks stay in this layer (not under Global layers).
+- Style by track type; proposed-stage tracks are dashed. Type / stage / status use
+  value maps in the feature form.
 - Draw or edit lines, set `type` / `stage` / `status` / `widthM`, then sync or publish.
+- Visibility, disturbance exclusion, planned disturbance, program and POW/SDP codes
+  are loaded read-only — change them in Collar Maps.
 - Creates/updates/deletes use Collar track permissions, not unmanaged spatial features.
 - MultiLineString tracks are supported; simplify to at most 5,000 vertices per track.
 
