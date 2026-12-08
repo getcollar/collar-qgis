@@ -51,7 +51,9 @@ def preferences(store):
         'enabled': enabled,
         'seconds': seconds if seconds in dict(INTERVALS) else 120,
         'basemap': basemap,
-        'basemapProvider': resolve_provider_id(store.value('collar/basemapProvider', DEFAULT_PROVIDER)),
+        'basemapProvider': resolve_provider_id(
+            store.value('collar/basemapProvider', DEFAULT_PROVIDER)
+        ),
         'basemapScope': resolve_scope_id(store.value('collar/basemapScope', DEFAULT_SCOPE)),
         'basemapBufferKm': clamp_buffer_km(
             store.value('collar/basemapBufferKm', DEFAULT_BUFFER_KM), DEFAULT_BUFFER_KM

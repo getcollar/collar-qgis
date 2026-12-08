@@ -249,6 +249,8 @@ callbacks[-1]({}, None)
 assert plugin.connection_state == 'connected'
 assert plugin.refresh_paused and not plugin.timer.isActive()
 plugin.refresh_paused = False
+# Auto-refresh was switched off in the settings checks above; turn it back on.
+plugin.preferences['enabled'] = True
 plugin.configure_refresh()
 assert plugin.timer.isActive()
 plugin_module.request = lambda method, path, token, organisation, body, callback: callback({}, None)
@@ -903,6 +905,132 @@ browser.stop()
 print(
     'Browser callback state validation, single exchange, delayed success and failure pages passed'
 )
+# Actual disturbance is styled by type and Rehabilitation by status, like Collar Maps.
+from qgis.core import QgsRenderContext
+
+from collar_qgis.catalogue import layer_features, rehab_spec
+
+
+def _area(feature_id, **properties):
+    return {
+        'type': 'Feature',
+        'id': feature_id,
+        'geometry': polygon,
+        'properties': {'id': feature_id, 'entity_type': 'disturbance', **properties},
+    }
+
+
+actual_rows = [
+    _area('d:site', disturbanceType='drill_site', rehabStatus='pending'),
+    _area('d:legacy', disturbanceType='drill_pad', rehabStatus='complete'),
+    _area('d:track', disturbanceType='access_track', rehabStatus='in_use'),
+    _area('d:other', disturbanceType='other', rehabStatus='retained'),
+    _area('d:none', disturbanceType='other'),
+]
+disturbance_spec = {
+    'id': 'disturbance',
+    'entityType': 'disturbance',
+    'geometry': 'MultiPolygon',
+    'source': '/api/v1/qgis/projects/style-project/operational?layer=disturbance',
+}
+custom_map_style = {
+    'mapStyle': {'layers': {'disturbance': '#123abc', 'disturbanceOutline': '#abcdef'}}
+}
+actual_layer = create_layer(
+    'Actual disturbance',
+    'MultiPolygon',
+    layer_features(disturbance_spec, actual_rows),
+    'test-org',
+    'style-project',
+    'disturbance',
+    False,
+    style=custom_map_style,
+)
+rehab_layer = create_layer(
+    'Rehabilitation',
+    'MultiPolygon',
+    layer_features(rehab_spec(disturbance_spec), actual_rows),
+    'test-org',
+    'style-project',
+    'rehab',
+    False,
+)
+assert rehab_layer.featureCount() == 4, rehab_layer.featureCount()
+
+
+def _symbol_colours(layer):
+    renderer = layer.renderer().clone()
+    context = QgsRenderContext()
+    renderer.startRender(context, layer.fields())
+    colours = {}
+    for feature in layer.getFeatures():
+        # symbolsForFeature also lists the ELSE rule (only a real render skips it), so the
+        # first entry is the matched value rule, or the ELSE symbol when nothing matched.
+        symbols = renderer.symbolsForFeature(feature, context)
+        assert symbols, feature['id']
+        colours[feature['id']] = (symbols[0].color().name(), symbols[0].color().alphaF())
+    renderer.stopRender(context)
+    return colours
+
+
+actual_colours = _symbol_colours(actual_layer)
+assert actual_colours['d:site'][0] == '#123abc', actual_colours
+assert actual_colours['d:legacy'][0] == '#123abc', actual_colours
+assert actual_colours['d:track'][0] == '#c17a28', actual_colours
+assert actual_colours['d:other'][0] == '#8d6e4a', actual_colours
+assert abs(actual_colours['d:track'][1] - 0.24) < 0.01, actual_colours
+rehab_colours = _symbol_colours(rehab_layer)
+assert rehab_colours == {
+    'd:site': ('#d9c8a9', rehab_colours['d:site'][1]),
+    'd:legacy': ('#3d6b4f', rehab_colours['d:legacy'][1]),
+    'd:track': ('#c4a35a', rehab_colours['d:track'][1]),
+    'd:other': ('#8a8175', rehab_colours['d:other'][1]),
+}, rehab_colours
+assert all(abs(alpha - 0.45) < 0.01 for _, alpha in rehab_colours.values())
+style_tree = QgsProject.instance().layerTreeRoot()
+disturbance_group = style_tree.findLayer(actual_layer.id()).parent()
+assert disturbance_group.name() == 'Disturbance', disturbance_group.name()
+assert [
+    node.layer().customProperty('collar/category') for node in disturbance_group.findLayers()
+] == [
+    'disturbance',
+    'rehab',
+]
+assert rehab_layer.readOnly()
+hole_legend = {item.value(): item.label() for item in hole_layer.renderer().categories()}
+assert hole_legend['ready'] == 'Drill Ready' and hole_legend['rehab_required'] == 'Rehab Pending'
+# Tracks use the same rule-based ELSE fallback (QGIS API: Rule.setIsElse).
+track_layer = create_layer(
+    'Tracks',
+    'LineString',
+    [
+        {
+            'type': 'Feature',
+            'id': 't1',
+            'geometry': {'type': 'LineString', 'coordinates': [[121, -30], [121.01, -30.01]]},
+            'properties': {
+                'id': 't1',
+                'revision': 1,
+                'kind': 'managed_tracks',
+                'name': 'Haul road',
+                'type': 'haul_road',
+                'stage': 'proposed',
+                'status': 'published',
+                'editable': True,
+            },
+        }
+    ],
+    'test-org',
+    'style-project',
+    'managed_tracks',
+    True,
+    style={'trackStyles': {'haul_road': {'color': '#225588', 'width': 4}}},
+)
+track_colours = _symbol_colours(track_layer)
+assert track_colours['t1'][0] == '#225588', track_colours
+assert any(rule.isElse() for rule in track_layer.renderer().rootRule().children())
+QgsProject.instance().removeMapLayers([actual_layer.id(), rehab_layer.id(), track_layer.id()])
+print('Disturbance type, rehabilitation status and track styling passed')
 iface.canvas.setLayers([])
 iface.canvas.close()
 iface.canvas.deleteLater()

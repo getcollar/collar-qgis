@@ -17,11 +17,7 @@ from .geo_scope import (
     DEFAULT_BUFFER_KM,
     DEFAULT_PROVIDER,
     DEFAULT_SCOPE,
-    MAX_BUFFER_KM,
-    MIN_BUFFER_KM,
-    PROVIDER_LABELS,
     SCOPE_BOUNDS,
-    SCOPE_LABELS,
     buffer_bounds,
     clamp_buffer_km,
     resolve_provider_id,
@@ -461,10 +457,9 @@ def add_basemap(
 
     for layer in QgsProject.instance().mapLayers().values():
         raw = layer.customProperty('collar/basemap')
-        legacy_esri = (
-            isinstance(layer, QgsRasterLayer)
-            and 'World_Imagery/MapServer/tile' in unquote(layer.source())
-        )
+        legacy_esri = isinstance(
+            layer, QgsRasterLayer
+        ) and 'World_Imagery/MapServer/tile' in unquote(layer.source())
         if resolve_provider_id(raw) == provider_id or (
             provider_id == 'esri_imagery' and legacy_esri and not raw
         ):
@@ -515,7 +510,9 @@ def add_basemap(
     return layer
 
 
-def add_esri_basemap(canvas=None, organisation=None, project=None, buffer_km=DEFAULT_BUFFER_KM, api_bounds=None):
+def add_esri_basemap(
+    canvas=None, organisation=None, project=None, buffer_km=DEFAULT_BUFFER_KM, api_bounds=None
+):
     """Compatibility wrapper used by older call sites."""
     return add_basemap(
         provider_id='esri_imagery',

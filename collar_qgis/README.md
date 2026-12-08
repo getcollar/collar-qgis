@@ -20,6 +20,8 @@ No pip packages are required. An active Collar organisation account is required.
    Publish categories include Work areas, Hazards, Boundaries, Annotations, Markers / POIs and Tracks.
    The layer tree mirrors Maps: **Drill holes**, **Disturbance**, **Project layers**,
    and organisation-wide **Collar · Global layers** (nested by shared group name).
+   Actual disturbance is coloured by type (drill site, access track, other), and an
+   optional read-only **Rehabilitation** layer colours footprints by rehab status.
    Organisation-shared tracks stay in the Tracks layer (not the Global layers group).
    Visibility, disturbance exclusion, planned disturbance and POW/SDP links are
    visible read-only — edit sharing and planning in Collar Maps. Proposed tracks

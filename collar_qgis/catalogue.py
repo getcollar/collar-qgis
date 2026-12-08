@@ -26,12 +26,32 @@ OPERATIONAL_LAYERS = [
 ]
 OPERATIONAL_IDS = {item['id'] for item in OPERATIONAL_LAYERS}
 
+# Maps' Rehabilitation view: actual disturbance footprints coloured by rehab status.
+# Derived client-side from the Actual disturbance source, so no extra endpoint is needed.
+REHAB_LAYER_ID = 'rehab'
+REHAB_LAYER_NAME = 'Rehabilitation'
+# Hole footprints use pending/in_progress/complete; independent disturbance adds
+# in_use and retained. Anything else (for example a hole with no rehab) is omitted.
+REHAB_STATUSES = ('in_use', 'pending', 'in_progress', 'complete', 'retained')
+
+# Collar disturbance types. Older servers labelled hole footprints `drill_pad`.
+DRILL_SITE_TYPES = ('drill_site', 'drill_pad')
+
 # QGIS layer-tree nesting mirrors Maps categories (project-scoped only).
 DRILL_HOLES_GROUP = 'Drill holes'
 DISTURBANCE_GROUP = 'Disturbance'
 PROJECT_LAYERS_GROUP = 'Project layers'
 GLOBAL_LAYERS_GROUP = 'Collar · Global layers'
-DISTURBANCE_IDS = {'proposed_pad', 'proposed_sump', 'disturbance'}
+DISTURBANCE_IDS = {'proposed_pad', 'proposed_sump', 'disturbance', REHAB_LAYER_ID}
+# Draw/tree order within the project group: holes, proposed, actual, rehabilitation.
+OPERATIONAL_RANK = {
+    'holes': 0,
+    'proposed_pad': 1,
+    'proposed_sump': 2,
+    'disturbance': 3,
+    REHAB_LAYER_ID: 4,
+}
+READ_ONLY_OPERATIONAL_IDS = OPERATIONAL_IDS | {REHAB_LAYER_ID}
 
 LEGACY_CATEGORY_MAP = {
     'clearing': 'work_area',
@@ -105,10 +125,24 @@ def operational_display_name(spec):
     return LEGACY_OPERATIONAL_NAMES.get(name, name)
 
 
+def rehab_spec(disturbance):
+    """Read-only Rehabilitation view over the Actual disturbance source."""
+    return {
+        'id': REHAB_LAYER_ID,
+        'name': REHAB_LAYER_NAME,
+        'entityType': 'disturbance',
+        'geometry': 'MultiPolygon',
+        'editable': False,
+        'source': disturbance['source'],
+    }
+
+
 def discovery_display_name(spec):
     """Human label for the dock layer list, including Maps category prefixes."""
-    name = operational_display_name(spec) if spec.get('id') in OPERATIONAL_IDS else (
-        spec.get('name') or spec.get('id') or 'Layer'
+    name = (
+        operational_display_name(spec)
+        if spec.get('id') in OPERATIONAL_IDS
+        else (spec.get('name') or spec.get('id') or 'Layer')
     )
     if spec.get('id') == 'marker':
         name = 'Markers / POIs'
@@ -136,15 +170,18 @@ def ordered_discovery_layers(layers):
                 global_layers.append(part)
             elif is_project_cloud_layer(part):
                 project_cloud.append(part)
-            elif part.get('id') in OPERATIONAL_IDS:
+            elif part.get('id') in READ_ONLY_OPERATIONAL_IDS:
                 operational.append(part)
             else:
                 features.append(part)
-    rank = {item['id']: index for index, item in enumerate(OPERATIONAL_LAYERS)}
-    operational.sort(key=lambda item: rank.get(item.get('id'), 99))
-    project_cloud.sort(
-        key=lambda item: (str(item.get('name') or ''), str(item.get('id') or ''))
+    disturbance = next(
+        (item for item in operational if item.get('id') == 'disturbance' and item.get('source')),
+        None,
     )
+    if disturbance and not any(item.get('id') == REHAB_LAYER_ID for item in operational):
+        operational.append(rehab_spec(disturbance))
+    operational.sort(key=lambda item: OPERATIONAL_RANK.get(item.get('id'), 99))
+    project_cloud.sort(key=lambda item: (str(item.get('name') or ''), str(item.get('id') or '')))
     global_layers.sort(
         key=lambda item: (
             str(item.get('groupName') or ''),
@@ -172,6 +209,8 @@ def layer_features(spec, features):
         if operational and properties.get('entity_type') == 'rig':
             continue
         if spec.get('entityType') and properties.get('entity_type') != spec['entityType']:
+            continue
+        if spec.get('id') == REHAB_LAYER_ID and properties.get('rehabStatus') not in REHAB_STATUSES:
             continue
         feature = copy.deepcopy(original)
         if operational:

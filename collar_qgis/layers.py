@@ -38,8 +38,12 @@ from qgis.PyQt.QtGui import QColor, QFont
 from .catalogue import (
     DISTURBANCE_GROUP,
     DRILL_HOLES_GROUP,
+    DRILL_SITE_TYPES,
     GLOBAL_LAYERS_GROUP,
+    OPERATIONAL_RANK,
     PROJECT_LAYERS_GROUP,
+    READ_ONLY_OPERATIONAL_IDS,
+    REHAB_LAYER_ID,
     migrate_category,
     project_tree_subgroup,
 )
@@ -87,6 +91,76 @@ TRACK_TYPE_LABELS = {
 }
 TRACK_STAGE_LABELS = {'actual': 'Actual', 'proposed': 'Proposed'}
 TRACK_STATUS_LABELS = {'private': 'Private', 'published': 'Published'}
+
+# Collar Maps legend labels (OPERATIONAL_STATE_LABEL in @collar/shared).
+HOLE_STATE_LABELS = {
+    'planned': 'Planned',
+    'preparation': 'Preparation',
+    'ready': 'Drill Ready',
+    'drilling': 'Drilling',
+    'drilled': 'Drilled',
+    'rehab_required': 'Rehab Pending',
+    'complete': 'Complete',
+}
+
+# Actual disturbance by type, matching Maps fill/outline colours. Drill sites use
+# the organisation's disturbance colours; the others are fixed Maps colours.
+DISTURBANCE_TYPE_STYLES = [
+    ('access_track', 'Access track footprints', '#c17a28', '#8a5520'),
+    ('other', 'Other disturbance', '#8d6e4a', '#5d4a24'),
+]
+DRILL_SITE_LABEL = 'Drill site footprints'
+
+# Rehabilitation view colours (Maps REHAB_STATUS_COLOR), in Maps legend order.
+REHAB_STATUS_STYLES = [
+    ('in_use', 'In use', '#c4a35a'),
+    ('pending', 'Pending', '#d9c8a9'),
+    ('in_progress', 'In progress', '#7a9e6e'),
+    ('complete', 'Complete', '#3d6b4f'),
+    ('retained', 'Retained', '#8a8175'),
+]
+REHAB_FILL_OPACITY = 0.45
+
+# `details` holds the full Collar properties JSON on every working copy, so these
+# expressions work even on layers created before a property existed.
+DISTURBANCE_TYPE_EXPRESSION = 'map_get(json_to_map("details"), \'disturbanceType\')'
+REHAB_STATUS_EXPRESSION = 'map_get(json_to_map("details"), \'rehabStatus\')'
+
+
+def _area_symbol(colour, outline, opacity, dashed=False):
+    fill = QColor(colour)
+    fill.setAlphaF(opacity)
+    return QgsFillSymbol.createSimple(
+        {
+            'color': ','.join(str(value) for value in fill.getRgb()),
+            'outline_color': outline,
+            'outline_style': 'dash' if dashed else 'solid',
+            'outline_width': '1.5',
+            'outline_width_unit': 'Pixel',
+        }
+    )
+
+
+def _quoted(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _area_rules(expression, entries, fallback):
+    """Rule-based area renderer: (values, label, symbol) entries plus an else rule."""
+    root = QgsRuleBasedRenderer.Rule(None)
+    for values, label, symbol in entries:
+        rule = QgsRuleBasedRenderer.Rule(symbol)
+        rule.setLabel(label)
+        rule.setFilterExpression(
+            '{} IN ({})'.format(expression, ', '.join(_quoted(value) for value in values))
+        )
+        root.appendChild(rule)
+    label, symbol = fallback
+    else_rule = QgsRuleBasedRenderer.Rule(symbol)
+    else_rule.setLabel(label)
+    else_rule.setIsElse(True)
+    root.appendChild(else_rule)
+    return QgsRuleBasedRenderer(root)
 
 
 def _value_map_setup(options):
@@ -243,6 +317,7 @@ DEFAULT_FEATURE_STYLES = {
     'other': {'color': '#6b7280'},
 }
 
+
 def default_style(layer, config=None):
     config = config or stored(layer, 'style', {})
     style = {
@@ -265,7 +340,8 @@ def default_style(layer, config=None):
                     'size_unit': 'Pixel',
                 }
             )
-            categories.append(QgsRendererCategory(key, symbol, key.replace('_', ' ').title()))
+            label = HOLE_STATE_LABELS.get(key, key.replace('_', ' ').title())
+            categories.append(QgsRendererCategory(key, symbol, label))
         fallback = QgsMarkerSymbol.createSimple(
             {'color': style['holeColors']['planned'], 'size': '9', 'size_unit': 'Pixel'}
         )
@@ -328,7 +404,7 @@ def default_style(layer, config=None):
         )
         else_rule = QgsRuleBasedRenderer.Rule(fallback)
         else_rule.setLabel('Other')
-        else_rule.setElse(True)
+        else_rule.setIsElse(True)
         root.appendChild(else_rule)
         layer.setRenderer(QgsRuleBasedRenderer(root))
         labels = QgsPalLayerSettings()
@@ -350,6 +426,31 @@ def default_style(layer, config=None):
         labels.setFormat(text)
         layer.setLabeling(QgsVectorLayerSimpleLabeling(labels))
         layer.setLabelsEnabled(True)
+    elif category == 'disturbance' and layer.geometryType() == 2:
+        opacity = style['fillOpacity']['disturbance']
+        drill_site = _area_symbol(
+            style['layers']['disturbance'], style['layers']['disturbanceOutline'], opacity
+        )
+        entries = [(DRILL_SITE_TYPES, DRILL_SITE_LABEL, drill_site)]
+        for value, label, colour, outline in DISTURBANCE_TYPE_STYLES:
+            entries.append(((value,), label, _area_symbol(colour, outline, opacity)))
+        fallback = _area_symbol(
+            style['layers']['disturbance'], style['layers']['disturbanceOutline'], opacity
+        )
+        layer.setRenderer(
+            _area_rules(DISTURBANCE_TYPE_EXPRESSION, entries, ('Unspecified type', fallback))
+        )
+        layer.setLabelsEnabled(False)
+    elif category == REHAB_LAYER_ID and layer.geometryType() == 2:
+        entries = [
+            ((value,), label, _area_symbol(colour, colour, REHAB_FILL_OPACITY))
+            for value, label, colour in REHAB_STATUS_STYLES
+        ]
+        # Maps falls back to the Pending colour for any unexpected status.
+        pending_colour = next(c for v, _, c in REHAB_STATUS_STYLES if v == 'pending')
+        fallback = _area_symbol(pending_colour, pending_colour, REHAB_FILL_OPACITY)
+        layer.setRenderer(_area_rules(REHAB_STATUS_EXPRESSION, entries, ('Other', fallback)))
+        layer.setLabelsEnabled(False)
     else:
         key = {
             'proposed_pad': 'proposedPad',
@@ -629,7 +730,7 @@ def create_layer(
             index = layer.fields().indexFromName(field_name)
             if index >= 0:
                 layer.setEditorWidgetSetup(index, _value_map_setup(options))
-    elif category not in ['holes', 'proposed_pad', 'proposed_sump', 'disturbance']:
+    elif category not in READ_ONLY_OPERATIONAL_IDS:
         editable_fields.add('kind')
     for index, field in enumerate(layer.fields()):
         form.setReadOnly(index, field.name() not in editable_fields)
@@ -646,15 +747,17 @@ def create_layer(
         category=category,
     )
     QgsProject.instance().addMapLayer(layer, False)
-    # Within Disturbance: proposed pads/sumps then actual (Maps proposed → actual).
-    rank = {'holes': 0, 'proposed_pad': 1, 'proposed_sump': 2, 'disturbance': 3}
+    # Within Disturbance: proposed pads/sumps, actual, then Rehabilitation (Maps order).
+    rank = OPERATIONAL_RANK
+    last = max(rank.values()) + 1
     position = next(
         (
             index
             for index, node in enumerate(group.children())
             if hasattr(node, 'layer')
             and node.layer()
-            and rank.get(node.layer().customProperty('collar/category'), 4) > rank.get(category, 4)
+            and rank.get(node.layer().customProperty('collar/category'), last)
+            > rank.get(category, last)
         ),
         len(group.children()),
     )
@@ -669,7 +772,8 @@ def create_layer(
                 or (
                     item.customProperty('collar/organisation') == organisation
                     and item.customProperty('collar/project') == project
-                    and rank.get(item.customProperty('collar/category'), 4) > rank.get(category, 4)
+                    and rank.get(item.customProperty('collar/category'), last)
+                    > rank.get(category, last)
                 )
             ),
             len(order),

@@ -66,8 +66,12 @@ and tree placement when refreshing.
 
 Loaded layers follow the same categories as Collar Maps:
 
-- **Drill holes** — hole markers
-- **Disturbance** — proposed pads/sumps and actual disturbance
+- **Drill holes** — hole markers, coloured by Collar status (Planned, Preparation,
+  Drill Ready, Drilling, Drilled, Rehab Pending, Complete)
+- **Disturbance** — proposed pads/sumps, actual disturbance coloured by type
+  (drill site, access track and other footprints), and an optional read-only
+  **Rehabilitation** layer that colours the same footprints by rehab status
+  (In use, Pending, In progress, Complete, Retained)
 - **Tracks** and editable field features (work areas, boundaries, hazards, markers / POIs, …)
 - **Project layers** — project-scoped cloud reference vectors
 - **Collar · Global layers** — organisation-wide cloud vectors (nested by shared group name)

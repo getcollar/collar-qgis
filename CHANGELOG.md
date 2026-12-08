@@ -5,6 +5,17 @@ All notable changes to Collar for QGIS are recorded here. Version numbers match
 
 ## 0.5.0
 
+- Actual disturbance is coloured by type like Collar Maps: drill site footprints
+  use the organisation disturbance colours (older `drill_pad` values included),
+  access track footprints `#c17a28` and other disturbance `#8d6e4a`. Layers loaded
+  by an earlier build keep their styling until **Apply Collar styling**.
+- New optional read-only **Rehabilitation** layer under **Disturbance**, derived
+  from the Actual disturbance source. It shows footprints with a rehab status,
+  coloured In use, Pending, In progress, Complete or Retained like the Maps
+  Rehabilitation view. Unchecked by default.
+- Drill hole legend labels match Maps (**Drill Ready**, **Rehab Pending**).
+- Fix Tracks styling: the rule-based fallback now uses the QGIS API
+  `Rule.setIsElse`, so loading a Tracks layer no longer raises an error.
 - Stop automatic refresh while the connection is unavailable so timeout/413
   failures no longer retry every refresh interval. Layers with missing or
   duplicate `client_key` values are treated as dirty and skipped instead of

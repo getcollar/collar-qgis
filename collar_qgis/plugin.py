@@ -33,17 +33,12 @@ from qgis.PyQt.QtWidgets import (
 from .auth import BrowserLogin, TokenStore
 from .basemaps import (
     add_basemap as install_basemap,
+)
+from .basemaps import (
     credit_html,
     has_managed_basemap,
     restore_managed_basemaps,
     stop_imagery,
-)
-from .geo_scope import (
-    DEFAULT_BUFFER_KM,
-    DEFAULT_PROVIDER,
-    DEFAULT_SCOPE,
-    MAX_BUFFER_KM,
-    MIN_BUFFER_KM,
 )
 from .catalogue import (
     EDITABLE_KIND_IDS,
@@ -55,6 +50,13 @@ from .catalogue import (
     migrate_category,
     ordered_discovery_layers,
     separated_specs,
+)
+from .geo_scope import (
+    DEFAULT_BUFFER_KM,
+    DEFAULT_PROVIDER,
+    DEFAULT_SCOPE,
+    MAX_BUFFER_KM,
+    MIN_BUFFER_KM,
 )
 from .layers import (
     add_features,
@@ -414,7 +416,8 @@ class CollarPlugin:
                 if not anonymous and status == 401:
                     self.update_connection('expired')
                 elif not anonymous and (
-                    getattr(task, 'connection_error', False) or status in (408, 413, 500, 502, 503, 504)
+                    getattr(task, 'connection_error', False)
+                    or status in (408, 413, 500, 502, 503, 504)
                 ):
                     self.update_connection('issue')
                 self.progress.setRange(0, 0)
@@ -702,9 +705,7 @@ class CollarPlugin:
                 self.connection_state = 'connected'
                 self.configure_refresh()
         layers = self.scoped_layers()
-        migrate_connected_categories(
-            self.organisations.currentData(), self.projects.currentData()
-        )
+        migrate_connected_categories(self.organisations.currentData(), self.projects.currentData())
         eligible = [layer for layer in layers if not dirty(layer)]
         skipped = len(layers) - len(eligible)
         failures = []
@@ -761,6 +762,8 @@ class CollarPlugin:
                     next_layer()
                     return
                 spec = {
+                    # The category keeps derived views (Rehabilitation) filtered on reload.
+                    'id': layer.customProperty('collar/category'),
                     'entityType': layer.customProperty('collar/entity_type', None),
                     'geometry': layer.customProperty('collar/geometry'),
                 }
@@ -799,9 +802,7 @@ class CollarPlugin:
                 # Never surface a Python traceback from the idle timer.
                 self.refresh_paused = True
                 self.update_connection('issue')
-                self.status.setText(
-                    'Automatic refresh paused. {}'.format(error)
-                )
+                self.status.setText('Automatic refresh paused. {}'.format(error))
 
     def update_count(self):
         if self.busy:
@@ -1030,6 +1031,8 @@ class CollarPlugin:
                 archive_combined_layer(layer)
             else:
                 spec = {
+                    # The category keeps derived views (Rehabilitation) filtered on reload.
+                    'id': layer.customProperty('collar/category'),
                     'entityType': layer.customProperty('collar/entity_type', None),
                     'geometry': layer.customProperty('collar/geometry'),
                 }
@@ -1370,7 +1373,9 @@ class CollarPlugin:
         buffer_box.setSuffix(' km')
         buffer_box.setSingleStep(5)
         buffer_box.setValue(buffer_km)
-        layout.addWidget(QLabel('Project-area buffer (left/right/up/down when scope is Project area)'))
+        layout.addWidget(
+            QLabel('Project-area buffer (left/right/up/down when scope is Project area)')
+        )
         layout.addWidget(buffer_box)
         hint = QLabel(
             'Project area uses the selected Collar project’s hole and feature bounds, plus the buffer. '

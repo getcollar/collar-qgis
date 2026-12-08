@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collar_qgis.catalogue import (
     OPERATIONAL_LAYERS,
+    REHAB_LAYER_ID,
+    REHAB_STATUSES,
     discovery_display_name,
     is_global_layer,
     is_project_cloud_layer,
@@ -65,7 +67,12 @@ class CatalogueTests(unittest.TestCase):
             {'id': 'holes', 'name': 'Drillholes', 'editable': False},
             {'id': 'managed_tracks', 'name': 'Tracks', 'editable': True},
             {'id': 'cloud:p1', 'name': 'Pads', 'scope': 'project'},
-            {'id': 'disturbance', 'name': 'Recorded disturbance', 'editable': False},
+            {
+                'id': 'disturbance',
+                'name': 'Recorded disturbance',
+                'editable': False,
+                'source': '/api/v1/qgis/projects/p/operational?layer=disturbance',
+            },
             {
                 'id': 'cloud:g1',
                 'name': 'Main roads',
@@ -76,23 +83,92 @@ class CatalogueTests(unittest.TestCase):
         ordered = ordered_discovery_layers(layers)
         self.assertEqual(
             [row['id'] for row in ordered],
-            ['holes', 'disturbance', 'managed_tracks', 'cloud:p1', 'cloud:g1', 'cloud:g2'],
+            [
+                'holes',
+                'disturbance',
+                'rehab',
+                'managed_tracks',
+                'cloud:p1',
+                'cloud:g1',
+                'cloud:g2',
+            ],
         )
-        self.assertTrue(is_global_layer(ordered[4]))
-        self.assertTrue(is_project_cloud_layer(ordered[3]))
+        self.assertTrue(is_global_layer(ordered[5]))
+        self.assertTrue(is_project_cloud_layer(ordered[4]))
         self.assertEqual(
-            discovery_display_name(ordered[4]),
+            discovery_display_name(ordered[5]),
             'Global layers · Infrastructure · Main roads',
         )
-        self.assertEqual(discovery_display_name(ordered[3]), 'Project layers · Pads')
+        self.assertEqual(discovery_display_name(ordered[4]), 'Project layers · Pads')
         self.assertEqual(discovery_display_name(ordered[0]), 'Drill holes')
         self.assertEqual(
             discovery_display_name(ordered[1]),
             'Disturbance · Actual disturbance',
         )
-        self.assertEqual(discovery_display_name({'id': 'marker', 'name': 'Markers / pegs'}), 'Markers / POIs')
+        self.assertEqual(discovery_display_name(ordered[2]), 'Disturbance · Rehabilitation')
+        self.assertEqual(
+            discovery_display_name({'id': 'marker', 'name': 'Markers / pegs'}), 'Markers / POIs'
+        )
         self.assertEqual(project_tree_subgroup('holes'), 'Drill holes')
         self.assertEqual(project_tree_subgroup('proposed_pad'), 'Disturbance')
         self.assertEqual(project_tree_subgroup('cloud:p1'), 'Project layers')
         self.assertIsNone(project_tree_subgroup('managed_tracks'))
         self.assertIsNone(project_tree_subgroup('cloud:g1', 'organisation'))
+
+    def test_rehabilitation_view_is_derived_from_actual_disturbance(self):
+        source = '/api/v1/qgis/projects/p/operational?layer=disturbance'
+        ordered = ordered_discovery_layers(
+            [
+                {'id': 'disturbance', 'name': 'Actual disturbance', 'source': source},
+                {'id': 'proposed_pad', 'name': 'Proposed pads', 'source': '/pads'},
+            ]
+        )
+        self.assertEqual([row['id'] for row in ordered], ['proposed_pad', 'disturbance', 'rehab'])
+        rehab = ordered[2]
+        self.assertEqual(rehab['source'], source)
+        self.assertFalse(rehab['editable'])
+        self.assertEqual(rehab['entityType'], 'disturbance')
+        self.assertEqual(rehab['geometry'], 'MultiPolygon')
+        self.assertEqual(discovery_display_name(rehab), 'Disturbance · Rehabilitation')
+        self.assertEqual(project_tree_subgroup(REHAB_LAYER_ID), 'Disturbance')
+        # Without actual disturbance there is nothing to derive.
+        self.assertEqual(
+            [row['id'] for row in ordered_discovery_layers([{'id': 'holes', 'source': '/h'}])],
+            ['holes'],
+        )
+        # A server-provided Rehabilitation entry is used as-is, never duplicated.
+        server = {'id': 'rehab', 'name': 'Rehab', 'source': '/r', 'editable': False}
+        ordered = ordered_discovery_layers([{'id': 'disturbance', 'source': source}, server])
+        self.assertEqual([row['id'] for row in ordered], ['disturbance', 'rehab'])
+        self.assertIs(ordered[1], server)
+
+    def test_rehabilitation_keeps_only_footprints_with_a_rehab_status(self):
+        features = [
+            {
+                'id': status,
+                'geometry': POLYGON,
+                'properties': {
+                    'entity_type': 'disturbance',
+                    'disturbanceType': 'access_track',
+                    'rehabStatus': status,
+                },
+            }
+            for status in [*REHAB_STATUSES, 'not_required', None]
+        ]
+        features.append(
+            {
+                'id': 'pad',
+                'geometry': POLYGON,
+                'properties': {'entity_type': 'proposed_pad', 'rehabStatus': 'pending'},
+            }
+        )
+        spec = {'id': REHAB_LAYER_ID, 'entityType': 'disturbance', 'geometry': 'MultiPolygon'}
+        rows = layer_features(spec, features)
+        self.assertEqual([row['id'] for row in rows], list(REHAB_STATUSES))
+        self.assertTrue(all(row['geometry']['type'] == 'MultiPolygon' for row in rows))
+        # Actual disturbance itself keeps every footprint, including drill sites.
+        actual = layer_features(
+            {'id': 'disturbance', 'entityType': 'disturbance', 'geometry': 'MultiPolygon'},
+            features,
+        )
+        self.assertEqual(len(actual), len(REHAB_STATUSES) + 2)

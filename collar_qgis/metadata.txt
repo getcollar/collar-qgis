@@ -20,11 +20,11 @@ homepage=https://getcollar.io/support/maps/collar-for-qgis
 tracker=https://github.com/getcollar/collar-qgis/issues
 repository=https://github.com/getcollar/collar-qgis
 icon=icon.png
-tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks,basemap
+tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks,basemap,rehabilitation,disturbance
 hasProcessingProvider=False
 server=False
 changelog=
-  0.5.0 - Timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps.
+  0.5.0 - Actual disturbance coloured by type; optional read-only Rehabilitation layer by rehab status; Maps hole status labels; Tracks styling fix; timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps.
   0.4.4 - Remove the QGIS Experimental label while retaining Beta product status.
   0.4.3 - Use QGIS scoped enums required by QGIS 4 / Qt 6 plugin checks.
   0.4.2 - Beta release preparation: QGIS proxy-aware networking, release checks, and contributor test data.

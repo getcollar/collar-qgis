@@ -33,7 +33,9 @@ class BasemapScopeTests(unittest.TestCase):
         self.assertEqual(resolve_provider_id('unknown'), 'esri_imagery')
         self.assertEqual(resolve_scope_id('wa'), 'wa')
         self.assertEqual(resolve_scope_id('mars'), 'project')
-        self.assertEqual({item[0] for item in PROVIDER_LABELS}, {'esri_imagery', 'esri_topo', 'osm'})
+        self.assertEqual(
+            {item[0] for item in PROVIDER_LABELS}, {'esri_imagery', 'esri_topo', 'osm'}
+        )
         self.assertEqual([item[0] for item in SCOPE_LABELS][0], 'project')
         self.assertIn('wa', SCOPE_BOUNDS)
 
