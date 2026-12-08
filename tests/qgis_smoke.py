@@ -1031,6 +1031,90 @@ assert track_colours['t1'][0] == '#225588', track_colours
 assert any(rule.isElse() for rule in track_layer.renderer().rootRule().children())
 QgsProject.instance().removeMapLayers([actual_layer.id(), rehab_layer.id(), track_layer.id()])
 print('Disturbance type, rehabilitation status and track styling passed')
+# KMZ cloud layers: multi-part tracks draw, and KML folders load as separate layers.
+from qgis.core import QgsWkbTypes
+
+from collar_qgis.layers import create_layer as _create
+
+kmz_source = '/api/v1/qgis/projects/test-project/cloud/kmz'
+kmz = {
+    'type': 'FeatureCollection',
+    'features': [
+        {
+            'type': 'Feature',
+            'properties': {'name': 'SC001', 'collarFolder': 'Stage 1'},
+            'geometry': {'type': 'Point', 'coordinates': [121, -30]},
+        },
+        {
+            'type': 'Feature',
+            'properties': {'name': 'Stage 1 track', 'collarFolder': 'Stage 1'},
+            'geometry': {
+                'type': 'GeometryCollection',
+                'geometries': [
+                    {'type': 'LineString', 'coordinates': [[121, -30], [121.01, -30.01]]},
+                    {'type': 'LineString', 'coordinates': [[121.02, -30], [121.03, -30.01]]},
+                ],
+            },
+        },
+        {
+            'type': 'Feature',
+            'properties': {'name': 'Stage 2 track', 'collarFolder': 'Stage 2'},
+            'geometry': {'type': 'LineString', 'coordinates': [[121, -30.1], [121.01, -30.11]]},
+        },
+    ],
+}
+# A 0.5.0 install made an undrawable GeometryCollection layer for the tracks.
+old_tracks = _create(
+    'Scorpion KMZ · GeometryCollection',
+    'GeometryCollection',
+    [],
+    'test-org',
+    'test-project',
+    'cloud:kmz',
+    False,
+)
+old_tracks.setCustomProperty('collar/source', kmz_source)
+operational_call = plugin.call
+plugin.call = lambda method, path, body, callback, **kwargs: (
+    callback(kmz)
+    if path == kmz_source
+    else operational_call(method, path, body, callback, **kwargs)
+)
+plugin.refresh()
+assert old_tracks.customProperty('collar/legacy_archived')
+cloud = {
+    layer.name(): layer
+    for layer in connected_layers('test-org', 'test-project')
+    if layer.customProperty('collar/category') == 'cloud:kmz'
+}
+assert set(cloud) == {'Stage 1 · Points', 'Stage 1 · Lines', 'Stage 2'}, set(cloud)
+stage_one = cloud['Stage 1 · Lines']
+assert QgsWkbTypes.geometryType(stage_one.wkbType()) == QgsWkbTypes.GeometryType.LineGeometry
+assert stage_one.renderer() is not None
+[track] = list(stage_one.getFeatures())
+assert track.geometry().constGet().numGeometries() == 2
+kmz_group = QgsProject.instance().layerTreeRoot().findLayer(stage_one.id()).parent()
+assert kmz_group.name() == 'Scorpion KMZ' and kmz_group.customProperty('collar/folder_group')
+assert kmz_group.parent().name() == 'Project layers', kmz_group.parent().name()
+assert [node.layer().name() for node in kmz_group.findLayers()] == [
+    'Stage 1 · Points',
+    'Stage 1 · Lines',
+    'Stage 2',
+]
+plugin.refresh()
+assert all(layer.featureCount() == 1 for layer in cloud.values())
+assert (
+    len(
+        [
+            layer
+            for layer in connected_layers('test-org', 'test-project')
+            if layer.customProperty('collar/category') == 'cloud:kmz'
+        ]
+    )
+    == 3
+)
+plugin.call = operational_call
+print('KMZ folders and multi-part tracks passed')
 iface.canvas.setLayers([])
 iface.canvas.close()
 iface.canvas.deleteLater()

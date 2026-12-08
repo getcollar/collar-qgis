@@ -44,7 +44,11 @@ from .catalogue import (
     EDITABLE_KIND_IDS,
     EDITABLE_KINDS,
     OPERATIONAL_IDS,
+    cloud_folder_layer_name,
+    cloud_layer_features,
+    cloud_layer_groups,
     discovery_display_name,
+    is_cloud_category,
     is_global_layer,
     layer_features,
     migrate_category,
@@ -62,6 +66,7 @@ from .layers import (
     add_features,
     apply_results,
     archive_combined_layer,
+    archive_legacy_cloud_layer,
     connected_layers,
     create_layer,
     default_style,
@@ -630,9 +635,14 @@ class CollarPlugin:
         spec = dict(spec)
         spec['id'] = migrate_category(spec['id'])
         features = layer_features(spec, features)
-        groups = {}
-        for feature in features:
-            groups.setdefault(feature['geometry']['type'], []).append(feature)
+        cloud = is_cloud_category(spec['id'])
+        if cloud:
+            # One layer per KML folder and shape; GeometryCollections are split.
+            groups = cloud_layer_groups(features)
+        else:
+            groups = {}
+            for feature in features:
+                groups.setdefault((None, feature['geometry']['type']), []).append(feature)
         # Empty editable layers still support native QGIS feature creation.
         if not groups and (spec['editable'] or spec.get('geometry')):
             if spec.get('geometry'):
@@ -645,15 +655,26 @@ class CollarPlugin:
                 empty = 'Polygon'
             else:
                 empty = 'Point'
-            groups[empty] = []
+            groups[('' if cloud else None, empty)] = []
+        folders = {}
+        for folder, geometry in groups:
+            folders[folder] = folders.get(folder, 0) + 1
+        foldered = cloud and len(folders) > 1
         installed = []
-        for geometry, values in groups.items():
+        for (folder, geometry), values in groups.items():
             existing = next(
                 (
                     layer
                     for layer in self.scoped_layers()
                     if migrate_category(layer.customProperty('collar/category')) == spec['id']
                     and layer.customProperty('collar/geometry') == geometry
+                    and (
+                        not cloud
+                        or (
+                            layer.customProperty('collar/cloud_layout') is not None
+                            and (layer.customProperty('collar/folder') or '') == folder
+                        )
+                    )
                 ),
                 None,
             )
@@ -669,9 +690,12 @@ class CollarPlugin:
             if existing:
                 installed.append(existing)
                 continue
-            name = spec['name'] if spec.get('geometry') else spec['name'] + ' · ' + geometry
-            if is_global_layer(spec) and spec.get('groupName') and '·' not in name:
-                name = spec['groupName'] + ' · ' + name
+            if foldered:
+                name = cloud_folder_layer_name(folder, geometry, folders[folder])
+            else:
+                name = spec['name'] if spec.get('geometry') else spec['name'] + ' · ' + geometry
+                if is_global_layer(spec) and spec.get('groupName') and '·' not in name:
+                    name = spec['groupName'] + ' · ' + name
             layer = create_layer(
                 name,
                 geometry,
@@ -684,8 +708,12 @@ class CollarPlugin:
                 self.style_config,
                 scope=spec.get('scope') or 'project',
                 group_name=spec.get('groupName'),
+                folder=folder,
+                folder_group=spec['name'] if foldered else None,
             )
             layer.setCustomProperty('collar/source', spec['source'])
+            if cloud:
+                layer.setCustomProperty('collar/name', spec['name'])
             if spec.get('entityType'):
                 layer.setCustomProperty('collar/entity_type', spec['entityType'])
             if spec.get('homeProjectId'):
@@ -694,6 +722,58 @@ class CollarPlugin:
                 layer.setCustomProperty('collar/baseline', '{}')
             installed.append(layer)
         return installed
+
+    def migrate_cloud_layer(self, layer, features):
+        """Replace a cloud layer loaded before folder support with folder-aware layers, keeping it archived."""
+        geometry = layer.customProperty('collar/geometry') or ''
+        name = layer.customProperty('collar/name') or layer.name()
+        if name.endswith(' · ' + geometry):
+            name = name[: -len(' · ' + geometry)]
+        group = layer.customProperty('collar/group_name')
+        if group and name.startswith(group + ' · '):
+            name = name[len(group) + 3 :]
+        spec = {
+            'id': layer.customProperty('collar/category'),
+            'name': name,
+            'source': layer.customProperty('collar/source'),
+            'scope': layer.customProperty('collar/scope') or 'project',
+            'groupName': group,
+            'editable': False,
+            'homeProjectId': layer.customProperty('collar/home_project', None),
+        }
+        self.install(spec, features)
+        archive_legacy_cloud_layer(layer)
+
+    def reload_features(self, layer, features):
+        """Load the latest Collar features into one connected layer."""
+        category = layer.customProperty('collar/category')
+        if is_cloud_category(category):
+            if layer.customProperty('collar/cloud_layout') is None:
+                self.migrate_cloud_layer(layer, features)
+                return
+            replace(
+                layer,
+                cloud_layer_features(
+                    features,
+                    layer.customProperty('collar/folder') or '',
+                    layer.customProperty('collar/geometry'),
+                ),
+            )
+            return
+        spec = {
+            # The category keeps derived views (Rehabilitation) filtered on reload.
+            'id': category,
+            'entityType': layer.customProperty('collar/entity_type', None),
+            'geometry': layer.customProperty('collar/geometry'),
+        }
+        replace(
+            layer,
+            [
+                f
+                for f in layer_features(spec, features)
+                if f['geometry']['type'] == layer.customProperty('collar/geometry')
+            ],
+        )
 
     def refresh(self, automatic=False):
         if self.busy:
@@ -761,18 +841,7 @@ class CollarPlugin:
                     self.progress.setValue(done)
                     next_layer()
                     return
-                spec = {
-                    # The category keeps derived views (Rehabilitation) filtered on reload.
-                    'id': layer.customProperty('collar/category'),
-                    'entityType': layer.customProperty('collar/entity_type', None),
-                    'geometry': layer.customProperty('collar/geometry'),
-                }
-                features = [
-                    f
-                    for f in layer_features(spec, collection['features'])
-                    if f['geometry']['type'] == layer.customProperty('collar/geometry')
-                ]
-                replace(layer, features)
+                self.reload_features(layer, collection['features'])
                 self.progress.setValue(done)
                 next_layer()
 
@@ -1030,20 +1099,7 @@ class CollarPlugin:
                 )
                 archive_combined_layer(layer)
             else:
-                spec = {
-                    # The category keeps derived views (Rehabilitation) filtered on reload.
-                    'id': layer.customProperty('collar/category'),
-                    'entityType': layer.customProperty('collar/entity_type', None),
-                    'geometry': layer.customProperty('collar/geometry'),
-                }
-                replace(
-                    layer,
-                    [
-                        f
-                        for f in layer_features(spec, collection['features'])
-                        if f['geometry']['type'] == layer.customProperty('collar/geometry')
-                    ],
-                )
+                self.reload_features(layer, collection['features'])
             layer.setCustomProperty('collar/identities', '{}')
             self.set_busy(False)
             self.notify('Latest Collar layer loaded')

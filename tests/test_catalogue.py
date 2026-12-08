@@ -7,10 +7,16 @@ from collar_qgis.catalogue import (
     OPERATIONAL_LAYERS,
     REHAB_LAYER_ID,
     REHAB_STATUSES,
+    canonical_features,
+    cloud_folder_layer_name,
+    cloud_layer_features,
+    cloud_layer_groups,
     discovery_display_name,
+    is_cloud_category,
     is_global_layer,
     is_project_cloud_layer,
     layer_features,
+    normalise_collections,
     ordered_discovery_layers,
     project_tree_subgroup,
     separated_specs,
@@ -172,3 +178,84 @@ class CatalogueTests(unittest.TestCase):
             features,
         )
         self.assertEqual(len(actual), len(REHAB_STATUSES) + 2)
+
+
+def kml(folder, geometry, name='x', identifier=None):
+    properties = {'name': name}
+    if folder is not None:
+        properties['collarFolder'] = folder
+    feature = {'type': 'Feature', 'properties': properties, 'geometry': geometry}
+    if identifier:
+        feature['id'] = identifier
+    return feature
+
+
+LINE_A = {'type': 'LineString', 'coordinates': [[121, -30], [121.01, -30.01]]}
+LINE_B = {'type': 'LineString', 'coordinates': [[121.02, -30], [121.03, -30.01]]}
+
+
+class KmlFolderTests(unittest.TestCase):
+    def test_multi_part_tracks_become_drawable_multilines(self):
+        track = kml(
+            'Stage 1',
+            {'type': 'GeometryCollection', 'geometries': [LINE_A, LINE_B]},
+            identifier='t1',
+        )
+        [normal] = normalise_collections([track])
+        self.assertEqual(normal['geometry']['type'], 'MultiLineString')
+        self.assertEqual(len(normal['geometry']['coordinates']), 2)
+        self.assertEqual(normal['properties']['collarFolder'], 'Stage 1')
+        self.assertEqual(track['geometry']['type'], 'GeometryCollection')
+
+    def test_mixed_collections_split_by_shape_and_keep_one_identity(self):
+        mixed = kml(
+            None,
+            {
+                'type': 'GeometryCollection',
+                'geometries': [
+                    {'type': 'Point', 'coordinates': [121, -30]},
+                    {'type': 'GeometryCollection', 'geometries': [LINE_A]},
+                    {'type': 'GeometryCollection', 'geometries': []},
+                ],
+            },
+            identifier='m1',
+        )
+        parts = normalise_collections([mixed, kml(None, {'type': 'GeometryCollection'})])
+        self.assertEqual([part['geometry']['type'] for part in parts], ['Point', 'LineString'])
+        self.assertEqual([part.get('id') for part in parts], ['m1', None])
+
+    def test_canonical_types_share_one_layer_per_folder_and_shape(self):
+        features = [
+            kml('Stage 1', {'type': 'Point', 'coordinates': [121, -30]}),
+            kml('Stage 1', {'type': 'MultiPoint', 'coordinates': [[121, -30], [122, -30]]}),
+            kml('Stage 1', LINE_A),
+            kml('Stage 1', {'type': 'GeometryCollection', 'geometries': [LINE_A, LINE_B]}),
+            kml('Stage 2', POLYGON),
+            kml(None, LINE_B),
+        ]
+        self.assertTrue(
+            all(f['geometry']['type'] != 'MultiPoint' for f in canonical_features(features))
+        )
+        groups = cloud_layer_groups(features)
+        self.assertEqual(
+            {key: len(values) for key, values in groups.items()},
+            {
+                ('Stage 1', 'Point'): 3,
+                ('Stage 1', 'MultiLineString'): 2,
+                ('Stage 2', 'MultiPolygon'): 1,
+                ('', 'MultiLineString'): 1,
+            },
+        )
+        self.assertEqual(list(groups)[0], ('Stage 1', 'Point'))
+        self.assertEqual(len(cloud_layer_features(features, 'Stage 2', 'MultiPolygon')), 1)
+        self.assertEqual(cloud_layer_features(features, 'Stage 3', 'Point'), [])
+        self.assertEqual(
+            cloud_folder_layer_name('Stage 1', 'MultiLineString', 2), 'Stage 1 · Lines'
+        )
+        self.assertEqual(cloud_folder_layer_name('Stage 2', 'MultiPolygon', 1), 'Stage 2')
+        self.assertEqual(cloud_folder_layer_name('', 'Point', 1), 'Not in a folder')
+
+    def test_cloud_categories_cover_project_and_global_layers(self):
+        self.assertTrue(is_cloud_category('cloud:abc'))
+        self.assertFalse(is_cloud_category('holes'))
+        self.assertFalse(is_cloud_category(None))

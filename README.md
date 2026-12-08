@@ -102,6 +102,10 @@ Choose the destination organisation/project in the dock first.
 - **GeoTIFF** — stream large rasters through Collar’s existing GIS upload pipeline with
   progress and cancellation.
 
+Cloud vector layers load one QGIS layer per shape. Layers uploaded from KML/KMZ in Collar
+Maps keep their folders, so each folder loads as its own layer (for example
+**Stage 1 · Lines**) inside a group named after the cloud layer.
+
 Supported local inputs include GeoPackage, Shapefile, GeoJSON, KML and GPX. Editable
 geometries: Point, LineString, Polygon and MultiPolygon. Validate geometries before upload.
 Sync is bounded (1,000 vertices per feature, 5,000 vertices / 50 changes per request,

@@ -85,6 +85,11 @@ def is_global_layer(spec):
     return isinstance(spec, dict) and spec.get('scope') == 'organisation'
 
 
+def is_cloud_category(category):
+    """Cloud vector/reference layers, project or global (category ``cloud:<id>``)."""
+    return isinstance(category, str) and category.startswith('cloud:')
+
+
 def is_project_cloud_layer(spec_or_category):
     if isinstance(spec_or_category, dict):
         if is_global_layer(spec_or_category):
@@ -230,3 +235,121 @@ def layer_features(spec, features):
             }
         selected.append(feature)
     return selected
+
+
+# KML/KMZ folders --------------------------------------------------------------
+# The Collar web importer keeps each KML feature's folder path in this property
+# ("Stage 1 / Tracks"). Cloud vector layers load one QGIS layer per folder and
+# shape, so nested KML layers stay separate as they do in Google Earth.
+FOLDER_PROPERTY = 'collarFolder'
+NO_FOLDER_LABEL = 'Not in a folder'
+_FAMILIES = {
+    'Point': 'point',
+    'MultiPoint': 'point',
+    'LineString': 'line',
+    'MultiLineString': 'line',
+    'Polygon': 'polygon',
+    'MultiPolygon': 'polygon',
+}
+# One canonical QGIS geometry type per shape, so single and multi-part features
+# from the same folder share a layer.
+CANONICAL_GEOMETRY = {'point': 'Point', 'line': 'MultiLineString', 'polygon': 'MultiPolygon'}
+GEOMETRY_LABELS = {'Point': 'Points', 'MultiLineString': 'Lines', 'MultiPolygon': 'Areas'}
+
+
+def folder_of(feature):
+    value = (feature.get('properties') or {}).get(FOLDER_PROPERTY)
+    return value if isinstance(value, str) else ''
+
+
+def _parts(geometry, depth=0):
+    if not isinstance(geometry, dict) or depth > 8:
+        return []
+    if geometry.get('type') == 'GeometryCollection':
+        return [
+            part for child in geometry.get('geometries') or [] for part in _parts(child, depth + 1)
+        ]
+    return [geometry] if geometry.get('type') in _FAMILIES else []
+
+
+def normalise_collections(features):
+    """Split GeometryCollections (KML MultiGeometry) into standard geometries.
+
+    QGIS cannot draw a GeometryCollection layer, so a multi-part KML track would
+    otherwise load as an empty layer. Same-shape parts merge into one Multi*
+    feature; mixed collections split into one feature per shape.
+    """
+    result = []
+    for feature in features:
+        geometry = feature.get('geometry') if isinstance(feature, dict) else None
+        if not isinstance(geometry, dict):
+            continue
+        if geometry.get('type') != 'GeometryCollection':
+            result.append(feature)
+            continue
+        by_family = {}
+        for part in _parts(geometry):
+            by_family.setdefault(_FAMILIES[part['type']], []).append(part)
+        for index, (family, parts) in enumerate(by_family.items()):
+            item = copy.deepcopy(feature)
+            if index:
+                item.pop('id', None)
+            if len(parts) == 1:
+                item['geometry'] = parts[0]
+            else:
+                coordinates = []
+                for part in parts:
+                    if part['type'].startswith('Multi'):
+                        coordinates.extend(part['coordinates'])
+                    else:
+                        coordinates.append(part['coordinates'])
+                item['geometry'] = {
+                    'type': 'Multi'
+                    + {'point': 'Point', 'line': 'LineString', 'polygon': 'Polygon'}[family],
+                    'coordinates': coordinates,
+                }
+            result.append(item)
+    return result
+
+
+def canonical_features(features):
+    """Normalise collections, then fit each feature to its shape's canonical type."""
+    result = []
+    for feature in normalise_collections(features):
+        geometry = feature['geometry']
+        kind = geometry.get('type')
+        if kind == 'MultiPoint':
+            for index, point in enumerate(geometry.get('coordinates') or []):
+                item = copy.deepcopy(feature)
+                if index:
+                    item.pop('id', None)
+                item['geometry'] = {'type': 'Point', 'coordinates': point}
+                result.append(item)
+        elif kind in ('LineString', 'Polygon'):
+            item = dict(feature)
+            item['geometry'] = {'type': 'Multi' + kind, 'coordinates': [geometry['coordinates']]}
+            result.append(item)
+        elif kind in _FAMILIES:
+            result.append(feature)
+    return result
+
+
+def cloud_layer_groups(features):
+    """{(folder, geometry): features} in file order for a cloud vector layer."""
+    groups = {}
+    for feature in canonical_features(features):
+        groups.setdefault((folder_of(feature), feature['geometry']['type']), []).append(feature)
+    return groups
+
+
+def cloud_layer_features(features, folder, geometry):
+    """Features for one connected cloud layer (refresh/reload)."""
+    return cloud_layer_groups(features).get((folder, geometry), [])
+
+
+def cloud_folder_layer_name(folder, geometry, shapes):
+    """Layer name inside a cloud layer's folder group: "Stage 1" or "Stage 1 · Lines"."""
+    label = folder or NO_FOLDER_LABEL
+    if shapes > 1:
+        label += ' · ' + GEOMETRY_LABELS.get(geometry, geometry)
+    return label

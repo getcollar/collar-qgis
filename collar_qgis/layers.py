@@ -578,6 +578,25 @@ def _ensure_named_subgroup(parent, name, organisation, project=None, **extra):
     return nested
 
 
+def _cloud_folder_group(parent, name, category, organisation, project):
+    """Group holding a cloud layer's KML folder layers, keyed by the cloud layer."""
+    group = next(
+        (
+            item
+            for item in parent.children()
+            if hasattr(item, 'customProperty')
+            and item.customProperty('collar/folder_group') == category
+        ),
+        None,
+    )
+    if group is None:
+        group = parent.addGroup(name)
+        group.setCustomProperty('collar/folder_group', category)
+        group.setCustomProperty('collar/organisation', organisation)
+        group.setCustomProperty('collar/project', project)
+    return group
+
+
 def _layer_tree_group(
     organisation,
     project,
@@ -645,6 +664,8 @@ def create_layer(
     style=None,
     scope='project',
     group_name=None,
+    folder=None,
+    folder_group=None,
 ):
     layer = QgsVectorLayer(geometry_type + '?crs=EPSG:4326', name, 'memory')
     layer.dataProvider().addAttributes([QgsField(n, t) for n, t in FIELDS])
@@ -704,6 +725,10 @@ def create_layer(
         layer.setCustomProperty('collar/' + key, value)
     if group_name:
         layer.setCustomProperty('collar/group_name', group_name)
+    if folder is not None:
+        # Folder-aware cloud layer: one layer per KML folder and shape.
+        layer.setCustomProperty('collar/cloud_layout', 2)
+        layer.setCustomProperty('collar/folder', folder)
     layer.setCustomProperty('collar/baseline', json.dumps(snapshot(layer)))
     defaults = [('client_key', 'uuid()'), ('kind', "'" + category + "'"), ('editable', 'true')]
     if category == 'managed_tracks':
@@ -746,6 +771,8 @@ def create_layer(
         group_name=group_name if scope == 'organisation' else None,
         category=category,
     )
+    if folder_group:
+        group = _cloud_folder_group(group, folder_group, category, organisation, project)
     QgsProject.instance().addMapLayer(layer, False)
     # Within Disturbance: proposed pads/sumps, actual, then Rehabilitation (Maps order).
     rank = OPERATIONAL_RANK
@@ -894,6 +921,23 @@ def archive_combined_layer(layer):
         or dirty(layer)
     ):
         return False
+    return _archive(layer, 'Previous combined layers')
+
+
+def archive_legacy_cloud_layer(layer):
+    """Retire a cloud layer loaded before folder support once its folder-aware layers are installed."""
+    category = layer.customProperty('collar/category')
+    if (
+        not isinstance(category, str)
+        or not category.startswith('cloud:')
+        or layer.customProperty('collar/cloud_layout') is not None
+        or dirty(layer)
+    ):
+        return False
+    return _archive(layer, 'Previous cloud layers')
+
+
+def _archive(layer, title):
     node = QgsProject.instance().layerTreeRoot().findLayer(layer.id())
     if node is None:
         return False
@@ -902,12 +946,12 @@ def archive_combined_layer(layer):
         (
             child
             for child in parent.children()
-            if hasattr(child, 'addChildNode') and child.name() == 'Previous combined layers'
+            if hasattr(child, 'addChildNode') and child.name() == title
         ),
         None,
     )
     if archive is None:
-        archive = parent.addGroup('Previous combined layers')
+        archive = parent.addGroup(title)
     copy = node.clone()
     copy.setItemVisibilityChecked(False)
     archive.addChildNode(copy)

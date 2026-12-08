@@ -45,6 +45,18 @@ All notable changes to Collar for QGIS are recorded here. Version numbers match
 - Geographic scope also supports Australia or individual states/territories.
   Raises XYZ `zmin` and zooms the canvas so the full world tile pyramid is not
   loaded by default.
+- Fix KML/KMZ tracks that did not draw: a track made of several pieces
+  (a KML MultiGeometry, loaded as a GeometryCollection) created a QGIS layer with
+  no drawable geometry type. Cloud vector layers now split collections into
+  standard geometries and use one type per shape (points, multi-lines,
+  multi-polygons), so single and multi-part features share a layer.
+- Cloud layers uploaded from KML/KMZ keep their folders: each folder loads as its
+  own layer per shape (for example **Stage 1 · Lines**), grouped under the cloud
+  layer's name, matching the folder sub-layers in Collar Maps and the field app.
+  Upload the KMZ again in Collar Maps (**Replace source**) to add folders to a
+  layer imported before this release.
+- Cloud layers loaded by an earlier build move to the new layout on the next
+  refresh. The old layers are kept, hidden, under **Previous cloud layers**.
 
 ## 0.4.4
 
