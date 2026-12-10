@@ -38,6 +38,7 @@ from .basemaps import (
     credit_html,
     has_managed_basemap,
     restore_managed_basemaps,
+    start_imagery,
     stop_imagery,
 )
 from .catalogue import (
@@ -129,6 +130,7 @@ class CollarPlugin:
         QgsProject.instance().readProject.connect(restore_managed_basemaps)
         QgsProject.instance().layersAdded.connect(restore_managed_basemaps)
         restore_managed_basemaps()
+        start_imagery(self.iface.mapCanvas())
 
     def show(self):
         if self.dock:

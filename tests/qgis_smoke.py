@@ -65,6 +65,8 @@ print('Persistent layers, edits, acknowledgement, refresh and project reopening 
 
 
 class FakeIface:
+    canvas = None
+
     def __init__(self):
         self.window = QMainWindow()
 
@@ -554,184 +556,116 @@ assert (
     )
     == 1
 )
-# Missing Esri levels use a correctly cropped parent, including a cold high-zoom open.
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
-
-from qgis.PyQt.QtCore import QBuffer, QByteArray, QIODevice
-from qgis.PyQt.QtGui import QImage, QPainter
+# Esri imagery loads straight from Esri through the QGIS XYZ provider, capped at
+# Esri's deepest real level for the area so QGIS enlarges it instead of asking for
+# tiles Esri does not have. No local tile server is involved.
+from urllib.parse import quote, unquote
 
 from collar_qgis import basemaps, imagery
+from collar_qgis.esri_coverage import DEFAULT_ZMAX, TILES, sample_points, tile_for
 
-image = QImage(256, 256, QImage.Format.Format_ARGB32)
-image.fill(QColor('#ff0000'))
-painter = QPainter(image)
-painter.fillRect(128, 0, 128, 128, QColor('#00ff00'))
-painter.fillRect(0, 128, 128, 128, QColor('#0000ff'))
-painter.fillRect(128, 128, 128, 128, QColor('#ffff00'))
-painter.end()
-encoded = QByteArray()
-encoded_buffer = QBuffer(encoded)
-encoded_buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-assert image.save(encoded_buffer, 'PNG')
-tile_bytes = bytes(encoded)
-fetches = []
+source = unquote(basemap.source())
+assert TILES in source and '127.0.0.1' not in source, source
+assert 'zmax=' + str(DEFAULT_ZMAX) in source
+assert basemap.customProperty('collar/basemap_zmax') == DEFAULT_ZMAX
 
 
-def synthetic_tile(z, x, y):
-    fetches.append((z, x, y))
-    if z > 0:
-        raise imagery.MissingTile()
-    return tile_bytes
+def fake_head(deepest, unknown=False):
+    def head(key, answer):
+        answer(key, None if unknown else key[0] <= deepest)
+
+    return head
 
 
-imagery.set_min_zoom(0)
-cache = imagery.TileCache(synthetic_tile)
-# At z2 x3 y2, the source is the lower-right quadrant of the z0 tile.
-result = QImage.fromData(cache.tile(2, 3, 2))
-assert result.pixelColor(128, 128).name() == '#ffff00'
-assert fetches == [(2, 3, 2), (1, 1, 1), (0, 0, 0)]
-imagery.set_min_zoom(5)
-fetches.clear()
-try:
-    cache.tile(6, 32, 32)
-    raise AssertionError('Scoped min zoom should stop parent walk before world tiles')
-except imagery.MissingTile:
-    assert fetches and min(z for z, _x, _y in fetches) >= 5
-    assert 0 not in {z for z, _x, _y in fetches}
-fetches.clear()
-imagery.set_min_zoom(0)
-fetches.clear()
-assert QImage.fromData(cache.tile(2, 3, 2)).pixelColor(128, 128).name() == '#ffff00'
-assert fetches == []  # Both missing levels and the parent were cached.
-for coords in [(20, 0, 0), (2, 4, 0), (2, -1, 0), (2, 0, 4)]:
-    try:
-        cache.tile(*coords)
-        raise AssertionError('Invalid coordinates accepted')
-    except ValueError:
-        pass
-cache.close()
-assert cache.size == 0 and not cache.cache and not cache.missing
-# The byte budget evicts old entries instead of retaining an unbounded tile pyramid.
-original_budget = imagery.MAX_CACHE
-imagery.MAX_CACHE = 2 * len(tile_bytes)
-bounded = imagery.TileCache(lambda *coords: tile_bytes)
-try:
-    for tx in range(5):
-        bounded.tile(3, tx, 0)
-    assert bounded.size <= imagery.MAX_CACHE and len(bounded.cache) == 2
-    assert list(bounded.cache) == [(3, 3, 0), (3, 4, 0)]
-finally:
-    imagery.MAX_CACHE = original_budget
-    bounded.close()
-# Rate limits/auth failures cannot be hidden by unlimited parent retries.
-failures = []
+kalgoorlie = (121.46, -30.76, 121.48, -30.74)
+assert imagery.probe_zoom(kalgoorlie, fake_head(17)) == 17
+assert imagery.probe_zoom(kalgoorlie, fake_head(19)) == 19
+assert imagery.probe_zoom(kalgoorlie, fake_head(15)) == 16
+assert imagery.probe_zoom(kalgoorlie, fake_head(19, unknown=True)) is None
+# One sample without z18+ keeps the whole layer at z17, so no part of the view has gaps.
+patch = sample_points(*kalgoorlie)[1]
 
 
-def denied_tile(*coords):
-    failures.append(coords)
-    raise HTTPError('https://services.arcgisonline.com', 429, 'Rate limited', {}, None)
+def patchy_head(key, answer):
+    answer(key, key[0] <= 17 or key[1:] != tile_for(patch[0], patch[1], key[0]))
 
 
-try:
-    imagery.TileCache(denied_tile).tile(19, 0, 0)
-    raise AssertionError('Rate limit ignored')
-except HTTPError:
-    pass
-assert len(failures) == 1
-for bad_data in [b'not an image', b'x' * (imagery.MAX_IMAGE + 1)]:
-    try:
-        imagery.TileCache(lambda *coords: bad_data).tile(0, 0, 0)
-        raise AssertionError('Invalid image accepted')
-    except ValueError:
-        pass
-# The runtime listener only serves fixed, validated tile routes and shuts down cleanly.
-service = imagery.ImageryService(synthetic_tile)
-try:
-    tile_url = service.url.replace('{z}', '2').replace('{x}', '3').replace('{y}', '2')
-    with urlopen(tile_url, timeout=3) as response:
-        assert response.status == 200 and response.headers['Content-Type'] == 'image/png'
-        assert QImage.fromData(response.read()).pixelColor(128, 128).name() == '#ffff00'
-    invalid_urls = [
-        tile_url + '?url=https://example.com',
-        tile_url.replace('/esri/2/3/2.png', '/esri/20/0/0.png'),
-        tile_url.replace('/esri/2/3/2.png', '/other'),
-    ]
-    for url in invalid_urls:
-        try:
-            urlopen(url, timeout=3)
-            raise AssertionError('Arbitrary route accepted')
-        except HTTPError as error:
-            assert error.code == 400
-    try:
-        urlopen(Request(tile_url, headers={'Host': 'untrusted.example'}), timeout=3)
-        raise AssertionError('Host accepted')
-    except HTTPError as error:
-        assert error.code == 400
-finally:
-    service.close()
-assert not service.thread.is_alive()
-# Upgrade existing managed layers in place; existing user basemaps are not modified.
+assert imagery.probe_zoom(kalgoorlie, patchy_head) == 17
+# Upgrade layers from the old loopback imagery server in place, keeping their settings.
 old_id = basemap.id()
 old_opacity = 0.65
 basemap.renderer().setOpacity(old_opacity)
 basemap.setDataSource(
     'type=xyz&url='
-    + __import__('urllib.parse', fromlist=['quote']).quote(basemaps.ESRI_TILES, safe='')
+    + quote('http://127.0.0.1:50123/esri/{z}/{x}/{y}.png', safe='')
     + '&zmin=0&zmax=19&crs=EPSG:3857',
     basemap.name(),
     'wms',
 )
 basemap.renderer().setOpacity(old_opacity)
+basemap.removeCustomProperty('collar/basemap_zmax')
 basemaps.restore_esri_basemaps()
+source = unquote(basemap.source())
 assert basemap.id() == old_id and basemap.isValid()
-assert '127.0.0.1' in __import__('urllib.parse', fromlist=['unquote']).unquote(basemap.source())
+assert TILES in source and '127.0.0.1' not in source and 'zmax=17' in source, source
 assert abs(basemap.renderer().opacity() - old_opacity) < 0.001
 assert (
     'Esri' in basemap.metadata().rights()[0] and 'Esri' in basemap.serverProperties().attribution()
 )
 assert basemap.resampleFilter().zoomedInResampler().type() == 'bilinear'
 assert 'authcfg' not in basemap.source() and 'token' not in basemap.source()
-port = basemaps._service.server.server_port
-basemaps.stop_imagery()
+basemap.setCustomProperty('collar/basemap_zmax', 18)
 basemaps.restore_esri_basemaps()
-assert basemap.isValid() and basemaps._service.thread.is_alive()
-# Render at well beyond native z19, starting cold, through the real QGIS XYZ provider.
-basemaps.stop_imagery()
-basemaps._service = imagery.ImageryService(synthetic_tile)
-basemaps.restore_esri_basemaps()
-from qgis.core import QgsMapSettings
-from qgis.PyQt.QtCore import QSize
+assert 'zmax=18' in unquote(basemap.source())
+# The canvas watcher re-checks coverage only when zoomed in, and remembers each area.
+from qgis.gui import QgsMapCanvas
 
-settings = QgsMapSettings()
-settings.setDestinationCrs(QgsCoordinateReferenceSystem('EPSG:3857'))
-settings.setLayers([basemap])
-settings.setOutputSize(QSize(256, 256))
-settings.setExtent(
-    QgsRectangle(origin.x() - 0.5, origin.y() - 0.5, origin.x() + 0.5, origin.y() + 0.5)
-)
-settings.setBackgroundColor(QColor('#ff00ff'))
-basemap.renderer().setOpacity(1)
-fetches.clear()
-job = QgsMapRendererParallelJob(settings)
-job.start()
-# Keep the UI event loop available for QGIS's network request manager.
-from qgis.PyQt.QtCore import QEventLoop
+probes = []
 
-loop = QEventLoop()
-job.finished.connect(loop.quit)
-QTimer.singleShot(15000, loop.quit)
-if job.isActive():
-    loop.exec()
-if job.isActive():
-    job.cancel()
-rendered = job.renderedImage()
-assert not job.errors(), [(error.layerID, error.message) for error in job.errors()]
-assert not rendered.isNull() and rendered.pixelColor(128, 128).name() == '#ffff00', (
-    rendered.pixelColor(128, 128).name()
-)
-assert fetches and max(z for z, x, y in fetches) == 19
-rendered.save('/tmp/collar-qgis-overzoom.png')
+
+class FakeProbe:
+    def __init__(self, bounds, done, head=None):
+        probes.append(bounds)
+        self.done = done
+
+    def start(self):
+        self.done(19)
+        return self
+
+    def cancel(self):
+        pass
+
+
+watch_canvas = QgsMapCanvas()
+watch_canvas.resize(512, 512)
+watch_canvas.setDestinationCrs(QgsCoordinateReferenceSystem('EPSG:3857'))
+watch_canvas.show()
+real_probe = basemaps.ZoomProbe
+basemaps.ZoomProbe = FakeProbe
+watcher = basemaps.ImageryZoomWatcher(watch_canvas)
+try:
+    to_mercator = QgsCoordinateTransform(
+        QgsCoordinateReferenceSystem('EPSG:4326'),
+        QgsCoordinateReferenceSystem('EPSG:3857'),
+        QgsProject.instance(),
+    )
+    watch_canvas.setExtent(to_mercator.transformBoundingBox(QgsRectangle(112.5, -44, 154, -9.5)))
+    watcher.check()
+    assert probes == [] and 'zmax=18' in unquote(basemap.source())
+    perth = to_mercator.transform(QgsPointXY(115.86, -31.95))
+    watch_canvas.setExtent(
+        QgsRectangle(perth.x() - 600, perth.y() - 600, perth.x() + 600, perth.y() + 600)
+    )
+    watcher.check()
+    assert len(probes) == 1, probes
+    assert 'zmax=19' in unquote(basemap.source())
+    assert basemap.customProperty('collar/basemap_zmax') == 19
+    watcher.check()
+    assert len(probes) == 1
+finally:
+    basemaps.ZoomProbe = real_probe
+    watcher.stop()
+    watch_canvas.hide()
 # User-supplied Esri XYZ sources are left untouched by automatic migration.
 user_basemap = QgsRasterLayer(
     'type=xyz&url='
@@ -745,9 +679,7 @@ user_source = user_basemap.source()
 basemaps.restore_esri_basemaps()
 assert user_basemap.source() == user_source
 QgsProject.instance().removeMapLayer(user_basemap.id())
-print(
-    'Imagery parent crop, cold-start fallback, cache bounds, request validation, migration and service lifecycle passed'
-)
+print('Direct Esri imagery, coverage zoom cap, loopback migration and canvas watcher passed')
 print('Runtime: ' + Qgis.QGIS_VERSION)
 print(
     'Separate footprint layers, legacy migration, organisation styling, style preservation and optional XYZ basemap passed'
@@ -756,9 +688,10 @@ iface.setActiveLayer(hole_layer)
 hole_layer.selectByIds([next(hole_layer.getFeatures()).id()])
 plugin.propose_move()
 unload_review = plugin.move_review
-imagery_service = basemaps._service
+basemaps.start_imagery(iface.canvas)
+assert basemaps._watcher is not None
 plugin.unload()
-assert basemaps._service is None and not imagery_service.thread.is_alive()
+assert basemaps._watcher is None
 assert unload_review.cleaned and plugin.move_review is None
 print('Native panel construction and unload passed')
 from collar_qgis import network
@@ -770,6 +703,8 @@ assert probe_request.url().toString() == 'https://app.getcollar.io/api/v1/me'
 assert probe_request.attribute(
     network._attribute('RedirectPolicyAttribute')
 ) == network._redirect_policy('ManualRedirectPolicy')
+
+from qgis.PyQt.QtCore import QByteArray
 
 
 class FakeReply:

@@ -45,6 +45,15 @@ All notable changes to Collar for QGIS are recorded here. Version numbers match
 - Geographic scope also supports Australia or individual states/territories.
   Raises XYZ `zmin` and zooms the canvas so the full world tile pyramid is not
   loaded by default.
+- Esri World Imagery now loads straight from Esri through the QGIS XYZ provider,
+  as fast as an Esri XYZ layer added by hand. The local imagery server used for
+  close-zoom fallback is gone: it handled tiles one connection at a time,
+  re-encoded them as larger PNGs and turned away requests beyond eight at once,
+  which made panning slow and left tiles blank. Instead the plugin asks Esri which
+  close zoom levels exist for the project area (and, once zoomed in, the area in
+  view) and caps the layer there, so QGIS enlarges the deepest real imagery rather
+  than showing "Map data not yet available" tiles. Layers added by an earlier
+  build switch over automatically.
 - Fix KML/KMZ tracks that did not draw: a track made of several pieces
   (a KML MultiGeometry, loaded as a GeometryCollection) created a QGIS layer with
   no drawable geometry type. Cloud vector layers now split collections into

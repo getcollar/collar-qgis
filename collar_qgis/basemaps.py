@@ -1,5 +1,6 @@
 """Optional public XYZ basemaps. Collar credentials are never attached to tile requests."""
 
+from collections import OrderedDict
 from urllib.parse import quote, unquote
 
 from qgis.core import (
@@ -12,7 +13,17 @@ from qgis.core import (
     QgsRasterLayer,
     QgsRectangle,
 )
+from qgis.PyQt.QtCore import QTimer
 
+from .esri_coverage import (
+    DEFAULT_ZMAX,
+    MAX_ZOOM,
+    TILES,
+    VIEW_PROBE_MIN_ZOOM,
+    clamp_zmax,
+    tile_for,
+    view_zoom,
+)
 from .geo_scope import (
     DEFAULT_BUFFER_KM,
     DEFAULT_PROVIDER,
@@ -24,16 +35,17 @@ from .geo_scope import (
     resolve_scope_id,
     zmin_for_span_degrees,
 )
-from .imagery import MAX_ZOOM, ImageryService, set_min_zoom
+from .imagery import ZoomProbe, probe_zoom
 
-# Retained for smoke tests and older project URIs that pointed at Esri directly.
+# Plain Esri imagery URL, as users add it by hand; used to recognise unmanaged layers.
 ESRI_TILES = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
 PROVIDERS = {
     'esri_imagery': {
         'id': 'esri_imagery',
         'name': 'Esri World Imagery',
-        'kind': 'esri_proxy',
+        'kind': 'esri_imagery',
+        'url': TILES,
         'attribution': (
             'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community'
         ),
@@ -75,7 +87,7 @@ PROVIDERS = {
     },
 }
 
-_service = None
+_watcher = None
 
 
 def provider_meta(provider_id):
@@ -205,27 +217,6 @@ def remove_managed_basemaps():
         project.removeMapLayer(layer.id())
 
 
-def imagery_uri(zmin=0):
-    global _service
-    if _service is None:
-        try:
-            _service = ImageryService()
-        except OSError as error:
-            raise ValueError(
-                'Could not enable Collar imagery. Allow QGIS to use local connections, or add your own basemap.'
-            ) from error
-    set_min_zoom(zmin)
-    return (
-        'type=xyz&url='
-        + quote(_service.url, safe='')
-        + '&zmin='
-        + str(int(zmin))
-        + '&zmax='
-        + str(MAX_ZOOM)
-        + '&crs=EPSG:3857'
-    )
-
-
 def xyz_uri(tile_url, zmin=0, zmax=MAX_ZOOM):
     return (
         'type=xyz&url='
@@ -285,14 +276,19 @@ def zoom_canvas_to_extent(canvas, extent_wgs84):
     canvas.refresh()
 
 
-def basemap_uri(provider_id, zmin=0):
+def is_esri_imagery(provider_id):
+    return provider_meta(provider_id)['kind'] == 'esri_imagery'
+
+
+def basemap_uri(provider_id, zmin=0, zmax=None):
     meta = provider_meta(provider_id)
-    if meta['kind'] == 'esri_proxy':
-        return imagery_uri(zmin=zmin)
+    if meta['kind'] == 'esri_imagery':
+        # Stop at Esri's deepest real level; QGIS enlarges it when zoomed in further.
+        return xyz_uri(meta['url'], zmin=zmin, zmax=clamp_zmax(zmax))
     return xyz_uri(meta['url'], zmin=zmin)
 
 
-def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None):
+def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None, zmax=None):
     provider_id = resolve_provider_id(
         provider_id or layer.customProperty('collar/basemap') or DEFAULT_PROVIDER
     )
@@ -301,7 +297,9 @@ def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None
             zmin = int(layer.customProperty('collar/basemap_zmin', 0))
         except (TypeError, ValueError):
             zmin = 0
-    uri = basemap_uri(provider_id, zmin=zmin)
+    if zmax is None:
+        zmax = layer.customProperty('collar/basemap_zmax')
+    uri = basemap_uri(provider_id, zmin=zmin, zmax=zmax)
     meta = provider_meta(provider_id)
     if layer.source() != uri:
         renderer = layer.renderer().clone() if layer.renderer() else None
@@ -312,6 +310,10 @@ def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None
         layer.setMetadata(metadata)
     layer.setCustomProperty('collar/basemap', provider_id)
     layer.setCustomProperty('collar/basemap_zmin', int(zmin))
+    if is_esri_imagery(provider_id):
+        layer.setCustomProperty('collar/basemap_zmax', clamp_zmax(zmax))
+    else:
+        layer.removeCustomProperty('collar/basemap_zmax')
     layer.resampleFilter().setZoomedInResampler(QgsBilinearRasterResampler())
     ensure_attribution(layer, meta)
     if extent_wgs84 is not None:
@@ -363,12 +365,130 @@ def restore_managed_basemaps(*_):
 restore_esri_basemaps = restore_managed_basemaps
 
 
+class ImageryZoomWatcher:
+    """Re-check Esri coverage for the area in view and move the imagery layer's zmax to it.
+
+    Only runs when the canvas is zoomed in close enough for zmax to matter. Answers are
+    remembered per ~1 km cell, so panning around one site does not repeat requests.
+    """
+
+    DEBOUNCE_MS = 700
+    MAX_REMEMBERED = 512
+
+    def __init__(self, canvas):
+        self.canvas = canvas
+        self.probe = None
+        self.known = OrderedDict()
+        self.timer = QTimer()
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(self.DEBOUNCE_MS)
+        self.timer.timeout.connect(self.check)
+        canvas.extentsChanged.connect(self.timer.start)
+
+    def esri_layers(self):
+        return [
+            layer
+            for layer in managed_basemap_layers()
+            if is_esri_imagery(resolve_provider_id(layer.customProperty('collar/basemap')))
+        ]
+
+    def view(self):
+        settings = self.canvas.mapSettings()
+        extent = self.canvas.extent()
+        width = settings.outputSize().width()
+        if extent.isEmpty() or width <= 0:
+            return None
+        source = settings.destinationCrs()
+        project = QgsProject.instance()
+        mercator_crs = QgsCoordinateReferenceSystem('EPSG:3857')
+        wgs84 = QgsCoordinateReferenceSystem('EPSG:4326')
+        mercator = (
+            extent
+            if source == mercator_crs
+            else QgsCoordinateTransform(source, mercator_crs, project).transformBoundingBox(extent)
+        )
+        lonlat = (
+            extent
+            if source == wgs84
+            else QgsCoordinateTransform(source, wgs84, project).transformBoundingBox(extent)
+        )
+        return view_zoom(mercator.width() / width), lonlat
+
+    def check(self):
+        if not self.esri_layers():
+            return
+        try:
+            view = self.view()
+        except Exception:
+            return
+        if view is None or view[0] < VIEW_PROBE_MIN_ZOOM:
+            return
+        rect = view[1]
+        bounds = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
+        cell = (15,) + tile_for(rect.center().x(), rect.center().y(), 15)
+        if cell in self.known:
+            self.known.move_to_end(cell)
+            self.apply(self.known[cell])
+            return
+        if self.probe is not None:
+            self.probe.cancel()
+        self.probe = ZoomProbe(bounds, lambda zoom: self.probed(cell, zoom))
+        self.probe.start()
+
+    def probed(self, cell, zoom):
+        self.probe = None
+        if zoom is None:
+            return
+        self.known[cell] = zoom
+        while len(self.known) > self.MAX_REMEMBERED:
+            self.known.popitem(last=False)
+        self.apply(zoom)
+
+    def apply(self, zoom):
+        for layer in self.esri_layers():
+            if clamp_zmax(layer.customProperty('collar/basemap_zmax')) != zoom:
+                update_managed_basemap(layer, zmax=zoom)
+
+    def stop(self):
+        self.timer.stop()
+        try:
+            self.canvas.extentsChanged.disconnect(self.timer.start)
+        except (RuntimeError, TypeError):
+            pass
+        if self.probe is not None:
+            self.probe.cancel()
+            self.probe = None
+
+
+def start_imagery(canvas):
+    """Follow the canvas so Esri imagery zooms as deep as Esri has imagery."""
+    global _watcher
+    stop_imagery()
+    if canvas is not None:
+        _watcher = ImageryZoomWatcher(canvas)
+    return _watcher
+
+
 def stop_imagery():
-    global _service
-    set_min_zoom(0)
-    if _service is not None:
-        _service.close()
-        _service = None
+    global _watcher
+    if _watcher is not None:
+        _watcher.stop()
+        _watcher = None
+
+
+def esri_zmax_for(extent_wgs84):
+    """Deepest Esri level with imagery across a small area, or the default if unknown."""
+    if extent_wgs84 is None or extent_wgs84.isEmpty():
+        return DEFAULT_ZMAX
+    zoom = probe_zoom(
+        (
+            extent_wgs84.xMinimum(),
+            extent_wgs84.yMinimum(),
+            extent_wgs84.xMaximum(),
+            extent_wgs84.yMaximum(),
+        )
+    )
+    return DEFAULT_ZMAX if zoom is None else zoom
 
 
 def has_raster_basemap():
@@ -436,6 +556,12 @@ def add_basemap(
     )
     extent, zmin = scope_extent(scope_id, project_extent, buffer_km)
     meta = provider_meta(provider_id)
+    # State and national scopes start at the default; the canvas watcher refines it.
+    zmax = (
+        esri_zmax_for(project_extent)
+        if is_esri_imagery(provider_id) and scope_id == 'project'
+        else DEFAULT_ZMAX
+    )
 
     existing = managed_basemap_layers()
     if replace_existing and existing:
@@ -443,7 +569,9 @@ def add_basemap(
         primary = existing[0]
         for layer in existing[1:]:
             QgsProject.instance().removeMapLayer(layer.id())
-        update_managed_basemap(primary, provider_id=provider_id, zmin=zmin, extent_wgs84=extent)
+        update_managed_basemap(
+            primary, provider_id=provider_id, zmin=zmin, extent_wgs84=extent, zmax=zmax
+        )
         if primary.name() != meta['name']:
             primary.setName(meta['name'])
         primary.setCustomProperty('collar/basemap_scope', scope_id)
@@ -465,7 +593,7 @@ def add_basemap(
         ):
             if raw or legacy_esri:
                 update_managed_basemap(
-                    layer, provider_id=provider_id, zmin=zmin, extent_wgs84=extent
+                    layer, provider_id=provider_id, zmin=zmin, extent_wgs84=extent, zmax=zmax
                 )
                 layer.setCustomProperty('collar/basemap_scope', scope_id)
                 layer.setCustomProperty('collar/basemap_buffer_km', buffer_km)
@@ -476,7 +604,7 @@ def add_basemap(
                 zoom_canvas_to_extent(canvas, extent)
                 return layer
 
-    uri = basemap_uri(provider_id, zmin=zmin)
+    uri = basemap_uri(provider_id, zmin=zmin, zmax=zmax)
     layer = QgsRasterLayer(uri, meta['name'], 'wms')
     if not layer.isValid():
         raise ValueError(
@@ -484,6 +612,8 @@ def add_basemap(
         )
     layer.setCustomProperty('collar/basemap', provider_id)
     layer.setCustomProperty('collar/basemap_zmin', int(zmin))
+    if is_esri_imagery(provider_id):
+        layer.setCustomProperty('collar/basemap_zmax', clamp_zmax(zmax))
     layer.setCustomProperty('collar/basemap_scope', scope_id)
     layer.setCustomProperty('collar/basemap_buffer_km', buffer_km)
     if organisation:
