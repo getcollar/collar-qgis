@@ -66,6 +66,10 @@ All notable changes to Collar for QGIS are recorded here. Version numbers match
   layer imported before this release.
 - Cloud layers loaded by an earlier build move to the new layout on the next
   refresh. The old layers are kept, hidden, under **Previous cloud layers**.
+- Cloud layers use the colour set in Collar Maps, with its fill opacity, line
+  width, point size, layer opacity and label field, across every folder layer.
+  Previously they all loaded in a generic grey-blue. Layers already in a project
+  update with **Apply Collar styling**, which restyles all of that layer's folders.
 
 ## 0.4.4
 

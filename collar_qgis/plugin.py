@@ -76,6 +76,7 @@ from .layers import (
     migrate_connected_categories,
     pending,
     replace,
+    set_cloud_style,
     snapshot,
 )
 from .move_review import MoveReview
@@ -712,6 +713,7 @@ class CollarPlugin:
                 group_name=spec.get('groupName'),
                 folder=folder,
                 folder_group=spec['name'] if foldered else None,
+                cloud_spec=spec if cloud else None,
             )
             layer.setCustomProperty('collar/source', spec['source'])
             if cloud:
@@ -1519,6 +1521,21 @@ class CollarPlugin:
                 'featureStyles': result.get('featureStyles', {}),
                 'trackStyles': result.get('trackStyles', {}),
             }
+            category = layer.customProperty('collar/category')
+            if is_cloud_category(category):
+                # A KML/KMZ layer loads as several folder layers; restyle them together.
+                spec = next(
+                    (item for item in result.get('layers', []) if item.get('id') == category),
+                    None,
+                )
+                for part in self.scoped_layers():
+                    if part.customProperty('collar/category') == category:
+                        if spec is not None:
+                            set_cloud_style(part, spec)
+                        default_style(part, self.style_config)
+                self.set_busy(False)
+                self.notify('Collar styling applied')
+                return
             default_style(layer, self.style_config)
             self.set_busy(False)
             self.notify('Collar styling applied')

@@ -24,7 +24,7 @@ tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks,basemap,reha
 hasProcessingProvider=False
 server=False
 changelog=
-  0.5.0 - Actual disturbance coloured by type; optional read-only Rehabilitation layer by rehab status; Maps hole status labels; Tracks styling fix; timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps; KML/KMZ cloud layers load one layer per folder and shape; multi-part KML tracks (GeometryCollections) draw as lines; older cloud layers move to the new layout on refresh. Esri imagery loads directly from Esri (much faster panning), capped at the deepest zoom Esri has for the area.
+  0.5.0 - Actual disturbance coloured by type; optional read-only Rehabilitation layer by rehab status; Maps hole status labels; Tracks styling fix; timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps; KML/KMZ cloud layers load one layer per folder and shape; multi-part KML tracks (GeometryCollections) draw as lines; older cloud layers move to the new layout on refresh. Esri imagery loads directly from Esri (much faster panning), capped at the deepest zoom Esri has for the area. Cloud layers use their Collar Maps colour, opacity and labels.
   0.4.4 - Remove the QGIS Experimental label while retaining Beta product status.
   0.4.3 - Use QGIS scoped enums required by QGIS 4 / Qt 6 plugin checks.
   0.4.2 - Beta release preparation: QGIS proxy-aware networking, release checks, and contributor test data.

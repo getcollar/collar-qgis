@@ -44,6 +44,8 @@ from .catalogue import (
     PROJECT_LAYERS_GROUP,
     READ_ONLY_OPERATIONAL_IDS,
     REHAB_LAYER_ID,
+    cloud_style,
+    is_cloud_category,
     migrate_category,
     project_tree_subgroup,
 )
@@ -318,6 +320,85 @@ DEFAULT_FEATURE_STYLES = {
 }
 
 
+def _cloud_label_field(layer, wanted):
+    if not wanted:
+        return None
+    names = [field.name() for field in layer.fields()]
+    if wanted in names:
+        return wanted
+    return next((name for name in names if name.lower() == wanted.lower()), None)
+
+
+def _style_cloud_layer(layer):
+    """Draw a cloud reference layer with its Collar Maps colour, widths, opacity and labels."""
+    try:
+        stored_style = json.loads(layer.customProperty('collar/cloud_style') or '{}')
+    except (TypeError, ValueError):
+        stored_style = {}
+    look = cloud_style(stored_style)
+    colour = look['color']
+    if layer.geometryType() == 2:
+        fill = QColor(colour)
+        fill.setAlphaF(look['fillOpacity'])
+        symbol = QgsFillSymbol.createSimple(
+            {
+                'color': ','.join(str(value) for value in fill.getRgb()),
+                'outline_color': colour,
+                'outline_width': str(look['lineWidth']),
+                'outline_width_unit': 'Pixel',
+            }
+        )
+    elif layer.geometryType() == 1:
+        symbol = QgsLineSymbol.createSimple(
+            {
+                'line_color': colour,
+                'line_width': str(look['lineWidth']),
+                'line_width_unit': 'Pixel',
+            }
+        )
+    else:
+        symbol = QgsMarkerSymbol.createSimple(
+            {
+                'color': colour,
+                'outline_color': '#ffffff',
+                'outline_width': '1',
+                'outline_width_unit': 'Pixel',
+                'size': str(look['pointRadius'] * 2),
+                'size_unit': 'Pixel',
+                'name': 'circle',
+            }
+        )
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setOpacity(look['opacity'])
+    field = _cloud_label_field(layer, look['labelField'])
+    if field:
+        labels = QgsPalLayerSettings()
+        labels.fieldName = field
+        text = QgsTextFormat()
+        text.setFont(QFont('Open Sans'))
+        text.setSize(11)
+        text.setSizeUnit(Qgis.RenderUnit.Pixels)
+        text.setColor(QColor('#111827'))
+        halo = QgsTextBufferSettings()
+        halo.setEnabled(True)
+        halo.setSize(1.2)
+        halo.setSizeUnit(Qgis.RenderUnit.Pixels)
+        halo.setColor(QColor('#ffffff'))
+        text.setBuffer(halo)
+        labels.setFormat(text)
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(labels))
+        layer.setLabelsEnabled(True)
+    else:
+        layer.setLabelsEnabled(False)
+
+
+def set_cloud_style(layer, spec):
+    """Remember the Collar Maps style sent with a cloud layer spec on the QGIS layer."""
+    layer.setCustomProperty(
+        'collar/cloud_style', json.dumps(cloud_style(spec.get('style'), spec.get('opacity')))
+    )
+
+
 def default_style(layer, config=None):
     config = config or stored(layer, 'style', {})
     style = {
@@ -441,6 +522,8 @@ def default_style(layer, config=None):
             _area_rules(DISTURBANCE_TYPE_EXPRESSION, entries, ('Unspecified type', fallback))
         )
         layer.setLabelsEnabled(False)
+    elif is_cloud_category(category):
+        _style_cloud_layer(layer)
     elif category == REHAB_LAYER_ID and layer.geometryType() == 2:
         entries = [
             ((value,), label, _area_symbol(colour, colour, REHAB_FILL_OPACITY))
@@ -666,6 +749,7 @@ def create_layer(
     group_name=None,
     folder=None,
     folder_group=None,
+    cloud_spec=None,
 ):
     layer = QgsVectorLayer(geometry_type + '?crs=EPSG:4326', name, 'memory')
     layer.dataProvider().addAttributes([QgsField(n, t) for n, t in FIELDS])
@@ -761,6 +845,8 @@ def create_layer(
         form.setReadOnly(index, field.name() not in editable_fields)
     layer.setEditFormConfig(form)
     layer.setReadOnly(not editable)
+    if cloud_spec is not None:
+        set_cloud_style(layer, cloud_spec)
     default_style(layer, style)
     root = QgsProject.instance().layerTreeRoot()
     group = _layer_tree_group(

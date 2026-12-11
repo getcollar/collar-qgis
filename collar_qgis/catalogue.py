@@ -1,6 +1,7 @@
 """Stable layer identities across discovery, old projects, and refresh."""
 
 import copy
+import re
 
 # Labels match Collar Maps: Drill holes / Disturbance / Actual disturbance.
 OPERATIONAL_LAYERS = [
@@ -353,3 +354,40 @@ def cloud_folder_layer_name(folder, geometry, shapes):
     if shapes > 1:
         label += ' · ' + GEOMETRY_LABELS.get(geometry, geometry)
     return label
+
+
+# Collar Maps defaults for a cloud reference layer with no saved style.
+CLOUD_STYLE_DEFAULTS = {
+    'color': '#7c3aed',
+    'fillOpacity': 0.18,
+    'lineWidth': 1.6,
+    'pointRadius': 4.0,
+    'labelField': None,
+    'opacity': 1.0,
+}
+_HEX_COLOUR = re.compile(r'#[0-9a-fA-F]{6}\Z')
+
+
+def cloud_style(style=None, opacity=None):
+    """Collar Maps display settings for a cloud layer, with Maps defaults for gaps."""
+    style = style if isinstance(style, dict) else {}
+
+    def number(value, default, low, high):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+            return default
+        return float(min(high, max(low, value)))
+
+    colour = style.get('color')
+    label = style.get('labelField')
+    if opacity is None:
+        opacity = style.get('opacity')
+    return {
+        'color': colour.lower()
+        if isinstance(colour, str) and _HEX_COLOUR.match(colour)
+        else CLOUD_STYLE_DEFAULTS['color'],
+        'fillOpacity': number(style.get('fillOpacity'), CLOUD_STYLE_DEFAULTS['fillOpacity'], 0, 1),
+        'lineWidth': number(style.get('lineWidth'), CLOUD_STYLE_DEFAULTS['lineWidth'], 0.5, 12),
+        'pointRadius': number(style.get('pointRadius'), CLOUD_STYLE_DEFAULTS['pointRadius'], 1, 20),
+        'labelField': label if isinstance(label, str) and 0 < len(label) <= 80 else None,
+        'opacity': number(opacity, CLOUD_STYLE_DEFAULTS['opacity'], 0, 1),
+    }

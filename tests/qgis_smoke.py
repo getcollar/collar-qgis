@@ -1050,6 +1050,88 @@ assert (
 )
 plugin.call = operational_call
 print('KMZ folders and multi-part tracks passed')
+
+
+# Cloud layers use the colour, widths, opacity and labels set on the layer in Collar Maps.
+def symbol_colour(layer):
+    return layer.renderer().symbol().color().name()
+
+
+# Layers migrated without a Collar style fall back to the Maps default purple.
+assert symbol_colour(stage_one) == '#7c3aed', symbol_colour(stage_one)
+yellow_spec = {
+    'id': 'cloud:yellow',
+    'name': 'Yellow KMZ',
+    'editable': False,
+    'scope': 'project',
+    'source': '/api/v1/qgis/projects/test-project/cloud/yellow',
+    'style': {
+        'color': '#FACC15',
+        'fillOpacity': 0.3,
+        'lineWidth': 2.5,
+        'pointRadius': 6,
+        'labelField': 'Name',
+    },
+    'opacity': 0.8,
+}
+square = [[121, -30], [121.01, -30], [121.01, -30.01], [121, -30.01], [121, -30]]
+yellow_features = [
+    {
+        'type': 'Feature',
+        'properties': {'name': 'Pad A', 'collarFolder': 'Pads'},
+        'geometry': {'type': 'Polygon', 'coordinates': [square]},
+    },
+    {
+        'type': 'Feature',
+        'properties': {'name': 'Track A', 'collarFolder': 'Tracks'},
+        'geometry': {'type': 'LineString', 'coordinates': [[121, -30], [121.02, -30.02]]},
+    },
+    {
+        'type': 'Feature',
+        'properties': {'name': 'Bore A', 'collarFolder': 'Bores'},
+        'geometry': {'type': 'Point', 'coordinates': [121.005, -30.005]},
+    },
+]
+shape_names = {0: 'Point', 1: 'LineString', 2: 'Polygon'}
+yellow = {
+    shape_names[layer.geometryType()]: layer
+    for layer in plugin.install(yellow_spec, yellow_features)
+}
+assert set(yellow) == {'Polygon', 'LineString', 'Point'}, set(yellow)
+pad_symbol = yellow['Polygon'].renderer().symbol()
+assert pad_symbol.color().name() == '#facc15'
+assert abs(pad_symbol.color().alphaF() - 0.3) < 0.01
+assert pad_symbol.symbolLayer(0).strokeColor().name() == '#facc15'
+assert abs(pad_symbol.symbolLayer(0).strokeWidth() - 2.5) < 0.01
+line_symbol = yellow['LineString'].renderer().symbol()
+assert line_symbol.color().name() == '#facc15' and abs(line_symbol.width() - 2.5) < 0.01
+point_symbol = yellow['Point'].renderer().symbol()
+assert point_symbol.color().name() == '#facc15' and abs(point_symbol.size() - 12) < 0.01
+for part in yellow.values():
+    assert abs(part.opacity() - 0.8) < 0.01
+    assert part.labelsEnabled() and part.labeling().settings().fieldName == 'name'
+# Apply Collar styling picks up a colour changed in Collar for every folder layer at once.
+from qgis.PyQt.QtWidgets import QMessageBox
+
+recoloured = dict(yellow_spec, style={'color': '#22c55e'}, opacity=1)
+plugin.call = lambda method, path, body, callback, **kwargs: callback(
+    {'mapStyle': {}, 'featureStyles': {}, 'trackStyles': {}, 'layers': [recoloured]}
+)
+real_question = QMessageBox.question
+QMessageBox.question = staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+try:
+    iface.setActiveLayer(yellow['Point'])
+    plugin.apply_collar_style()
+finally:
+    QMessageBox.question = real_question
+    plugin.call = operational_call
+for part in yellow.values():
+    assert symbol_colour(part) == '#22c55e', (part.name(), symbol_colour(part))
+    assert abs(part.opacity() - 1) < 0.01 and not part.labelsEnabled()
+assert abs(yellow['Polygon'].renderer().symbol().color().alphaF() - 0.18) < 0.01
+for part in yellow.values():
+    QgsProject.instance().removeMapLayer(part.id())
+print('Cloud layer Collar colours, opacity, labels and Apply Collar styling passed')
 iface.canvas.setLayers([])
 iface.canvas.close()
 iface.canvas.deleteLater()

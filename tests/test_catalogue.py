@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collar_qgis.catalogue import (
+    CLOUD_STYLE_DEFAULTS,
     OPERATIONAL_LAYERS,
     REHAB_LAYER_ID,
     REHAB_STATUSES,
@@ -11,6 +12,7 @@ from collar_qgis.catalogue import (
     cloud_folder_layer_name,
     cloud_layer_features,
     cloud_layer_groups,
+    cloud_style,
     discovery_display_name,
     is_cloud_category,
     is_global_layer,
@@ -259,3 +261,26 @@ class KmlFolderTests(unittest.TestCase):
         self.assertTrue(is_cloud_category('cloud:abc'))
         self.assertFalse(is_cloud_category('holes'))
         self.assertFalse(is_cloud_category(None))
+
+    def test_cloud_style_matches_maps_defaults_and_validates(self):
+        self.assertEqual(cloud_style(None), CLOUD_STYLE_DEFAULTS)
+        self.assertEqual(cloud_style({'color': 'yellow'})['color'], '#7c3aed')
+        style = cloud_style(
+            {
+                'color': '#FACC15',
+                'fillOpacity': 0.3,
+                'lineWidth': 40,
+                'pointRadius': True,
+                'labelField': 'Name',
+            },
+            0.8,
+        )
+        self.assertEqual(style['color'], '#facc15')
+        self.assertEqual(style['fillOpacity'], 0.3)
+        self.assertEqual(style['lineWidth'], 12)
+        self.assertEqual(style['pointRadius'], 4.0)
+        self.assertEqual(style['labelField'], 'Name')
+        self.assertEqual(style['opacity'], 0.8)
+        # A stored style round-trips, including its opacity.
+        self.assertEqual(cloud_style(style), style)
+        self.assertEqual(cloud_style({'opacity': 2})['opacity'], 1)
