@@ -154,39 +154,44 @@ def scope_extent(scope_id, project_extent=None, buffer_km=DEFAULT_BUFFER_KM):
     return rectangle, zmin_for_extent(rectangle)
 
 
+def _layer_wgs84_extent(layer, project, wgs84):
+    """A connected vector layer's extent in WGS84, or None when it should not count."""
+    try:
+        if layer.type() != Qgis.LayerType.Vector:
+            return None
+        # Global reference layers must not inflate a project-area basemap, even when
+        # they were loaded for this project.
+        if project is not None and layer.customProperty('collar/scope') == 'organisation':
+            return None
+        extent = layer.extent()
+        if extent is None or extent.isEmpty():
+            return None
+        source_crs = layer.crs() if layer.crs().isValid() else wgs84
+        if source_crs != wgs84:
+            transform = QgsCoordinateTransform(source_crs, wgs84, QgsProject.instance())
+            extent = transform.transformBoundingBox(extent)
+    except Exception:
+        # A layer removed mid-scan or an extent that cannot be transformed is left out;
+        # the other layers still define the area. No layer details are logged.
+        QgsMessageLog.logMessage(
+            'A layer extent could not be read and was left out of the basemap area.',
+            'Collar',
+            Qgis.MessageLevel.Info,
+        )
+        return None
+    return extent
+
+
 def project_vector_extent(organisation=None, project=None):
     """Union of connected Collar vector layers in WGS84, optionally scoped to org/project."""
     from .layers import connected_layers
 
-    layers = connected_layers(organisation, project)
     combined = QgsRectangle()
     combined.setNull()
     wgs84 = QgsCoordinateReferenceSystem('EPSG:4326')
-    for layer in layers:
-        try:
-            if layer.type() != Qgis.LayerType.Vector:
-                continue
-            # Global reference layers must not inflate a project-area basemap.
-            if (
-                project is not None
-                and layer.customProperty('collar/scope') == 'organisation'
-                and layer.customProperty('collar/project') != project
-            ):
-                continue
-            if project is not None and layer.customProperty('collar/scope') == 'organisation':
-                # Still skip globals even when they were loaded for this project.
-                continue
-            extent = layer.extent()
-        except Exception:
-            continue
-        if extent is None or extent.isEmpty():
-            continue
-        source_crs = layer.crs() if layer.crs().isValid() else wgs84
-        try:
-            if source_crs != wgs84:
-                transform = QgsCoordinateTransform(source_crs, wgs84, QgsProject.instance())
-                extent = transform.transformBoundingBox(extent)
-        except Exception:
+    for layer in connected_layers(organisation, project):
+        extent = _layer_wgs84_extent(layer, project, wgs84)
+        if extent is None:
             continue
         if combined.isNull():
             combined = QgsRectangle(extent)

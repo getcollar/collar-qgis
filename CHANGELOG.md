@@ -3,6 +3,16 @@
 All notable changes to Collar for QGIS are recorded here. Version numbers match
 `collar_qgis/metadata.txt`.
 
+## 0.5.1
+
+- Pass the QGIS plugin repository security scan, which blocked 0.5.0. Bandit
+  flagged two `try`/`except`/`continue` blocks in the basemap project-area code
+  (B112). The extent of each layer is now read in its own function that leaves out
+  a layer it cannot read and logs that without layer details, so a single
+  unreadable or untransformable layer still cannot stop the basemap from being
+  scoped. No other behaviour changes; everything listed under 0.5.0 below ships
+  in this version.
+
 ## 0.5.0
 
 - Actual disturbance is coloured by type like Collar Maps: drill site footprints

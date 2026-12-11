@@ -1132,6 +1132,27 @@ assert abs(yellow['Polygon'].renderer().symbol().color().alphaF() - 0.18) < 0.01
 for part in yellow.values():
     QgsProject.instance().removeMapLayer(part.id())
 print('Cloud layer Collar colours, opacity, labels and Apply Collar styling passed')
+# The project area for a basemap comes from connected project layers; an unreadable layer
+# is left out (and logged without details) instead of breaking the whole extent.
+from collar_qgis import basemaps as basemap_module
+
+area = basemap_module.project_vector_extent('test-org', 'test-project')
+assert area is not None and area.xMinimum() >= 120 and area.yMaximum() <= -29, area.toString()
+
+
+class BrokenLayer:
+    def type(self):
+        raise RuntimeError('wrapped C/C++ object has been deleted')
+
+
+wgs84_crs = QgsCoordinateReferenceSystem('EPSG:4326')
+assert basemap_module._layer_wgs84_extent(BrokenLayer(), 'test-project', wgs84_crs) is None
+globals_layer = next(iter(cloud.values()))
+globals_layer.setCustomProperty('collar/scope', 'organisation')
+assert basemap_module._layer_wgs84_extent(globals_layer, 'test-project', wgs84_crs) is None
+assert basemap_module._layer_wgs84_extent(globals_layer, None, wgs84_crs) is not None
+globals_layer.setCustomProperty('collar/scope', 'project')
+print('Basemap project area skips global and unreadable layers passed')
 iface.canvas.setLayers([])
 iface.canvas.close()
 iface.canvas.deleteLater()

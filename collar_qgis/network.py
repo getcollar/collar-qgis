@@ -11,7 +11,7 @@ from .uploads import FilePart
 
 ORIGIN = 'https://app.getcollar.io'
 MAX_RESPONSE = 32 * 1024 * 1024
-USER_AGENT = b'Collar for QGIS/0.5.0'
+USER_AGENT = b'Collar for QGIS/0.5.1'
 
 
 def _attribute(name):
