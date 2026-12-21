@@ -8,11 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collar_qgis.catalogue import EDITABLE_KIND_IDS, EDITABLE_KINDS, migrate_category
 from collar_qgis.geo_scope import (
     DEFAULT_BUFFER_KM,
+    MAX_BUFFER_KM,
     PROVIDER_LABELS,
-    SCOPE_BOUNDS,
     SCOPE_LABELS,
     buffer_bounds,
     clamp_buffer_km,
+    esri_provider_enabled,
+    esri_tile_query,
+    extents_intersect,
+    is_legacy_wide_scope,
     resolve_provider_id,
     resolve_scope_id,
     zmin_for_span_degrees,
@@ -22,22 +26,34 @@ from collar_qgis.http_messages import GET_TIMEOUT_MS, WRITE_TIMEOUT_MS, format_h
 
 class BasemapScopeTests(unittest.TestCase):
     def test_buffer_clamps_to_safe_range(self):
+        self.assertEqual(DEFAULT_BUFFER_KM, 25)
+        self.assertEqual(MAX_BUFFER_KM, 50)
+        self.assertEqual(clamp_buffer_km(25), 25)
         self.assertEqual(clamp_buffer_km(50), 50)
         self.assertEqual(clamp_buffer_km(1), 5)
-        self.assertEqual(clamp_buffer_km(9999), 500)
+        self.assertEqual(clamp_buffer_km(9999), 50)
         self.assertEqual(clamp_buffer_km('nope', DEFAULT_BUFFER_KM), DEFAULT_BUFFER_KM)
 
     def test_provider_and_scope_resolution(self):
         self.assertEqual(resolve_provider_id('esri_world_imagery'), 'esri_imagery')
         self.assertEqual(resolve_provider_id('osm'), 'osm')
         self.assertEqual(resolve_provider_id('unknown'), 'esri_imagery')
-        self.assertEqual(resolve_scope_id('wa'), 'wa')
+        self.assertEqual(resolve_scope_id('wa'), 'project')
         self.assertEqual(resolve_scope_id('mars'), 'project')
         self.assertEqual(
             {item[0] for item in PROVIDER_LABELS}, {'esri_imagery', 'esri_topo', 'osm'}
         )
-        self.assertEqual([item[0] for item in SCOPE_LABELS][0], 'project')
-        self.assertIn('wa', SCOPE_BOUNDS)
+        self.assertEqual(dict(PROVIDER_LABELS)['esri_topo'], 'Esri World Topographic')
+        self.assertEqual([item[0] for item in SCOPE_LABELS], ['project'])
+        self.assertTrue(is_legacy_wide_scope('australia'))
+        self.assertTrue(is_legacy_wide_scope('wa'))
+        self.assertFalse(is_legacy_wide_scope('project'))
+        self.assertTrue(
+            extents_intersect((121.0, -31.0, 121.2, -30.8), (121.1, -30.9, 121.3, -30.7))
+        )
+        self.assertFalse(
+            extents_intersect((121.0, -31.0, 121.2, -30.8), (122.0, -31.0, 122.2, -30.8))
+        )
 
     def test_zmin_rises_for_smaller_extents(self):
         australia = zmin_for_span_degrees(41.5)
@@ -58,6 +74,17 @@ class BasemapScopeTests(unittest.TestCase):
         expected_lon = 50 / (111.32 * max(0.2, abs(math.cos(mid_lat * math.pi / 180.0))))
         self.assertAlmostEqual(north - -30.8, expected_lat, places=5)
         self.assertAlmostEqual(121.0 - west, expected_lon, places=5)
+
+    def test_esri_tile_query_is_bbox_only(self):
+        query = esri_tile_query(121.0, -31.0, 121.2, -30.8)
+        self.assertTrue(query.startswith('bbox='))
+        self.assertIn('121.000000', query)
+        self.assertNotIn('t=', query)
+        self.assertNotIn('ticket', query.lower())
+        self.assertTrue(esri_provider_enabled(None))
+        self.assertTrue(esri_provider_enabled({}))
+        self.assertTrue(esri_provider_enabled({'esri': True, 'google': False}))
+        self.assertFalse(esri_provider_enabled({'esri': False}))
 
 
 class LayerKindTests(unittest.TestCase):
@@ -90,7 +117,9 @@ class NetworkMessageTests(unittest.TestCase):
         self.assertGreaterEqual(GET_TIMEOUT_MS, 90_000)
         self.assertLessEqual(WRITE_TIMEOUT_MS, GET_TIMEOUT_MS)
         self.assertIn('too large', format_http_error(413, 'Request rejected').lower())
-        self.assertIn('Session expired', format_http_error(401, 'nope'))
+        self.assertIn('Connect to Collar again', format_http_error(401, 'nope'))
+        self.assertIn('Too many requests', format_http_error(429, 'Request rejected'))
+        self.assertEqual(format_http_error(429, 'Slow down'), 'Slow down')
         self.assertEqual(format_http_error(400, 'Bad kind'), 'Bad kind')
 
 

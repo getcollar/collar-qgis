@@ -2,7 +2,7 @@
 name=Collar for QGIS
 qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
-version=0.5.1
+version=0.5.2
 experimental=False
 deprecated=False
 author=Collar
@@ -13,7 +13,7 @@ about=Collar for QGIS connects the QGIS desktop workspace to Collar drilling and
  Load organised project layers, sync managed Tracks both ways where permitted, edit supported standalone mapping features with revision checks, propose hole moves for review, and publish vectors or GeoTIFF imagery into Collar.
  Requirements and restrictions: an active Collar organisation account; internet access for sign-in and synchronisation; QGIS 3.40 or later on Windows, macOS or Linux.
  No extra Python packages or pip installs are required.
- Optional basemaps (Esri Imagery, Esri Topo, OpenStreetMap) are third-party online services and follow their terms. Scope a basemap to the project area (with buffer) or an Australian state to avoid loading the full world tile pyramid.
+ Optional basemaps (Esri World Imagery, Esri World Topographic, OpenStreetMap) are third-party online services and follow their terms. Esri maps load through Collar while you are signed in, and stay within the project area (default 25 km buffer, at most 50 km).
  This version is in beta.
 category=Vector
 homepage=https://getcollar.io/support/maps/collar-for-qgis
@@ -24,8 +24,9 @@ tags=collar,drilling,exploration,synchronisation,spatial,gis,tracks,basemap,reha
 hasProcessingProvider=False
 server=False
 changelog=
+  0.5.2 - Esri World Imagery and World Topographic now load through Collar while you are signed in (same as Maps), around the selected project plus a 25 km buffer by default (at most 50 km). Australia and state-wide scopes are removed. Signing out pauses Esri maps. Credits use "Powered by Esri" including Vantor. Older Esri layers switch over when you refresh or add a basemap again. If your session expires, Connect is ready immediately. Large working copies refresh more reliably.
   0.5.1 - Passes the QGIS plugin repository security scan that blocked 0.5.0 (basemap project-area error handling rewritten); includes all 0.5.0 changes.
-  0.5.0 - Actual disturbance coloured by type; optional read-only Rehabilitation layer by rehab status; Maps hole status labels; Tracks styling fix; timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps; KML/KMZ cloud layers load one layer per folder and shape; multi-part KML tracks (GeometryCollections) draw as lines; older cloud layers move to the new layout on refresh. Esri imagery loads directly from Esri (much faster panning), capped at the deepest zoom Esri has for the area. Cloud layers use their Collar Maps colour, opacity and labels.
+  0.5.0 - Actual disturbance coloured by type; optional read-only Rehabilitation layer by rehab status; Maps hole status labels; Tracks styling fix; timeout refresh fixes; Maps-aligned Drill holes / Disturbance / Project / Global layer groups; track planning fields read-only; scoped basemaps; KML/KMZ cloud layers load one layer per folder and shape; multi-part KML tracks (GeometryCollections) draw as lines; older cloud layers move to the new layout on refresh. Cloud layers use their Collar Maps colour, opacity and labels.
   0.4.4 - Remove the QGIS Experimental label while retaining Beta product status.
   0.4.3 - Use QGIS scoped enums required by QGIS 4 / Qt 6 plugin checks.
   0.4.2 - Beta release preparation: QGIS proxy-aware networking, release checks, and contributor test data.

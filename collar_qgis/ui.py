@@ -22,7 +22,6 @@ from .geo_scope import (
     MAX_BUFFER_KM,
     MIN_BUFFER_KM,
     PROVIDER_LABELS,
-    SCOPE_LABELS,
     clamp_buffer_km,
     resolve_provider_id,
     resolve_scope_id,
@@ -69,13 +68,13 @@ def style():
     QLabel#Section { color: #739b7b; font-weight: 600; margin-top: 8px; }
     QLabel#Muted { color: palette(mid); }
     QLabel#Connection { color: #8aa37e; font-weight: 600; }
-    QPushButton { padding: 8px 12px; border: 1px solid palette(mid); border-radius: 6px; background: palette(button); color: palette(button-text); }
-    QPushButton:hover { border-color: #8aa37e; }
-    QPushButton:focus { border: 2px solid #8aa37e; }
-    QPushButton:disabled { color: palette(mid); border-color: palette(midlight); }
+    QPushButton { padding: 8px 12px; border: 1px solid #5a6e64; border-radius: 6px; background: #2c3d36; color: #f8f7f3; }
+    QPushButton:hover { border-color: #8aa37e; color: #f8f7f3; }
+    QPushButton:focus { border: 2px solid #8aa37e; color: #f8f7f3; }
+    QPushButton:disabled { color: #c5d0c8; background: #24302c; border-color: #3d4f47; }
     QPushButton[primary="true"] { background: #8aa37e; color: #122c24; border-color: #8aa37e; font-weight: 600; }
-    QPushButton[primary="true"]:hover { background: #a3b898; }
-    QPushButton[primary="true"]:disabled { background: palette(midlight); color: palette(mid); }
+    QPushButton[primary="true"]:hover { background: #a3b898; color: #122c24; }
+    QPushButton[primary="true"]:disabled { background: #5d7264; color: #e8eee6; }
     QComboBox, QListWidget { padding: 6px; border: 1px solid palette(mid); border-radius: 6px; background: palette(base); color: palette(text); }
     QListWidget::item { padding: 6px 2px; }
     QProgressBar { max-height: 5px; border: 0; background: palette(midlight); }
@@ -99,12 +98,6 @@ def brand_header(parent=None):
 def fill_provider_combo(combo):
     combo.clear()
     for value, label in PROVIDER_LABELS:
-        combo.addItem(label, value)
-
-
-def fill_scope_combo(combo):
-    combo.clear()
-    for value, label in SCOPE_LABELS:
         combo.addItem(label, value)
 
 
@@ -152,12 +145,6 @@ class SettingsDialog(QDialog):
         row.addWidget(self.provider, 1)
         layout.addLayout(row)
         row = QHBoxLayout()
-        row.addWidget(QLabel('Scope'))
-        self.scope = QComboBox()
-        fill_scope_combo(self.scope)
-        row.addWidget(self.scope, 1)
-        layout.addLayout(row)
-        row = QHBoxLayout()
         row.addWidget(QLabel('Project buffer (km)'))
         self.buffer = QDoubleSpinBox()
         self.buffer.setRange(MIN_BUFFER_KM, MAX_BUFFER_KM)
@@ -167,11 +154,11 @@ class SettingsDialog(QDialog):
         row.addWidget(self.buffer, 1)
         layout.addLayout(row)
         hint = QLabel(
-            'Load layers applies these defaults silently (Esri Imagery, Esri Topo or OpenStreetMap, '
-            'scope and project buffer). Use Add basemap to open the options dialog. '
-            'Project area uses the selected Collar project’s bounds from the server. '
-            'Changing project and loading again replaces the Collar basemap. '
-            'Collar credentials are never sent to tile providers.'
+            'Load layers applies these defaults silently (Esri World Imagery, Esri World Topographic '
+            'or OpenStreetMap, and project buffer). Use Add basemap to open the options dialog. '
+            'Esri maps load through Collar while you are signed in and stay within the project area '
+            'plus at most 50 km. Changing project and loading again replaces the Collar basemap. '
+            'Your sign-in details are never sent to Esri or OpenStreetMap.'
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -190,7 +177,6 @@ class SettingsDialog(QDialog):
         self.interval.setEnabled(values['enabled'])
         self.basemap.setChecked(values['basemap'])
         self.provider.setCurrentIndex(self.provider.findData(values['basemapProvider']))
-        self.scope.setCurrentIndex(self.scope.findData(values['basemapScope']))
         self.buffer.setValue(values['basemapBufferKm'])
 
     def values(self):
@@ -199,6 +185,6 @@ class SettingsDialog(QDialog):
             'seconds': self.interval.currentData(),
             'basemap': self.basemap.isChecked(),
             'basemapProvider': self.provider.currentData(),
-            'basemapScope': self.scope.currentData(),
+            'basemapScope': DEFAULT_SCOPE,
             'basemapBufferKm': clamp_buffer_km(self.buffer.value()),
         }

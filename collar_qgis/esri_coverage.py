@@ -1,17 +1,14 @@
 """Pure helpers for how far Esri World Imagery can zoom (no QGIS imports).
 
-QGIS loads Esri tiles directly. Esri has no imagery at the closest zooms over much
-of remote Australia, so the layer's zmax is capped at the deepest level that exists
-near the area of interest; QGIS then enlarges that level itself instead of asking
-for tiles Esri does not have.
+QGIS loads Esri tiles through Collar's Location Platform proxy. Esri has no imagery
+at the closest zooms over much of remote Australia, so the layer's zmax is capped
+at the deepest level that exists near the area of interest; QGIS then enlarges
+that level itself instead of asking for tiles Esri does not have.
 """
 
 from math import asinh, log2, pi, radians, tan
 
-TILES = (
-    'https://services.arcgisonline.com/ArcGIS/rest/services/'
-    'World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false'
-)
+TILES = 'https://app.getcollar.io/api/maps/tiles/esri/satellite/{z}/{x}/{y}'
 MAX_ZOOM = 19
 # Esri imagery is effectively continuous across Australia at and below this level.
 PROBE_FLOOR = 16

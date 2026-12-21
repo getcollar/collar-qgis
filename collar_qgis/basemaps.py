@@ -1,4 +1,4 @@
-"""Optional public XYZ basemaps. Collar credentials are never attached to tile requests."""
+"""Optional XYZ basemaps. Esri tiles go through Collar; the Location Platform key never ships here."""
 
 from collections import OrderedDict
 from urllib.parse import quote, unquote
@@ -9,6 +9,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsMessageLog,
+    QgsNetworkAccessManager,
     QgsProject,
     QgsRasterLayer,
     QgsRectangle,
@@ -28,17 +29,101 @@ from .geo_scope import (
     DEFAULT_BUFFER_KM,
     DEFAULT_PROVIDER,
     DEFAULT_SCOPE,
-    SCOPE_BOUNDS,
     buffer_bounds,
     clamp_buffer_km,
+    esri_tile_query,
+    extents_intersect,
+    is_legacy_wide_scope,
     resolve_provider_id,
     resolve_scope_id,
     zmin_for_span_degrees,
 )
 from .imagery import ZoomProbe, probe_zoom
+from .network import ORIGIN
 
 # Plain Esri imagery URL, as users add it by hand; used to recognise unmanaged layers.
 ESRI_TILES = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+_basemap_ticket = None
+_basemap_session = False
+_esri_available = True
+_ticket_preprocessor = None
+
+
+def set_basemap_ticket(ticket):
+    global _basemap_ticket
+    _basemap_ticket = ticket.strip() if isinstance(ticket, str) and ticket.strip() else None
+    install_ticket_preprocessor()
+
+
+def current_basemap_ticket():
+    return _basemap_ticket
+
+
+def set_esri_available(enabled):
+    global _esri_available
+    _esri_available = bool(enabled)
+
+
+def esri_available():
+    return _esri_available
+
+
+def set_basemap_session(active):
+    """Collar basemaps load only while a signed-in session is active."""
+    global _basemap_session
+    _basemap_session = bool(active)
+    if not _basemap_session:
+        set_esri_available(True)
+        set_basemap_ticket(None)
+        pause_managed_basemaps()
+    else:
+        restore_managed_basemaps()
+
+
+def basemap_session_active():
+    return _basemap_session
+
+
+def _attach_ticket(request):
+    url = request.url().toString()
+    if _basemap_ticket and ORIGIN in url and '/api/maps/tiles/esri/' in url:
+        request.setRawHeader(b'X-Collar-Tile-Ticket', _basemap_ticket.encode('ascii'))
+
+
+def install_ticket_preprocessor():
+    global _ticket_preprocessor
+    if _ticket_preprocessor is None:
+        _ticket_preprocessor = QgsNetworkAccessManager.setRequestPreprocessor(_attach_ticket)
+    return _ticket_preprocessor
+
+
+def remove_ticket_preprocessor():
+    global _ticket_preprocessor
+    if _ticket_preprocessor is not None:
+        QgsNetworkAccessManager.removeRequestPreprocessor(_ticket_preprocessor)
+        _ticket_preprocessor = None
+
+
+def current_basemap_extent():
+    for layer in managed_basemap_layers():
+        extent = _parse_extent_property(layer.customProperty('collar/basemap_extent'))
+        if extent is not None:
+            return extent
+    return None
+
+
+def esri_proxy_url(style, extent=None):
+    url = ORIGIN + '/api/maps/tiles/esri/' + style + '/{z}/{x}/{y}'
+    extent = extent if extent is not None else current_basemap_extent()
+    if extent is not None and not extent.isEmpty():
+        url += '?' + esri_tile_query(
+            extent.xMinimum(),
+            extent.yMinimum(),
+            extent.xMaximum(),
+            extent.yMaximum(),
+        )
+    return url
+
 
 PROVIDERS = {
     'esri_imagery': {
@@ -47,31 +132,30 @@ PROVIDERS = {
         'kind': 'esri_imagery',
         'url': TILES,
         'attribution': (
-            'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community'
+            'Powered by Esri — Source: Esri, Vantor, GeoEye, Earthstar Geographics, '
+            'CNES/Airbus DS, USDA, USGS, AeroGRID, IGN, and the GIS User Community'
         ),
-        'attribution_url': (
-            'https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9'
-        ),
+        'attribution_url': 'https://www.esri.com',
         'credit_html': (
-            '<a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9">'
-            'Imagery © Esri, Maxar, Earthstar Geographics and the GIS User Community</a>'
+            '<a href="https://www.esri.com">Powered by Esri</a> — '
+            'Source: Esri, Vantor, GeoEye, Earthstar Geographics, CNES/Airbus DS, USDA, USGS, '
+            'AeroGRID, IGN, and the GIS User Community'
         ),
     },
     'esri_topo': {
         'id': 'esri_topo',
         'name': 'Esri World Topographic',
         'kind': 'xyz',
-        'url': (
-            'https://services.arcgisonline.com/ArcGIS/rest/services/'
-            'World_Topo_Map/MapServer/tile/{z}/{y}/{x}'
+        'url': ORIGIN + '/api/maps/tiles/esri/topo/{z}/{x}/{y}',
+        'attribution': (
+            'Powered by Esri — Sources: Esri, TomTom, Garmin, FAO, NOAA, USGS, '
+            '© OpenStreetMap contributors, and the GIS User Community'
         ),
-        'attribution': 'Tiles © Esri — Esri, HERE, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors',
-        'attribution_url': (
-            'https://www.arcgis.com/home/item.html?id=30e5fe3149c34df1ba922e6f5bbf808f'
-        ),
+        'attribution_url': 'https://www.esri.com',
         'credit_html': (
-            '<a href="https://www.arcgis.com/home/item.html?id=30e5fe3149c34df1ba922e6f5bbf808f">'
-            'Map © Esri, HERE, Garmin, FAO, NOAA, USGS, OpenStreetMap contributors</a>'
+            '<a href="https://www.esri.com">Powered by Esri</a> — '
+            'Sources: Esri, TomTom, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors, '
+            'and the GIS User Community'
         ),
     },
     'osm': {
@@ -140,18 +224,11 @@ def extent_from_bounds(bounds):
 
 
 def scope_extent(scope_id, project_extent=None, buffer_km=DEFAULT_BUFFER_KM):
-    scope_id = resolve_scope_id(scope_id)
-    if scope_id == 'project':
-        if project_extent is None or project_extent.isEmpty():
-            raise ValueError(
-                'No Collar project extent is available yet. Load project layers first, '
-                'or choose Australia / a state scope in the basemap options.'
-            )
-        buffered = buffer_wgs84_extent(project_extent, buffer_km)
-        return buffered, zmin_for_extent(buffered)
-    bounds = SCOPE_BOUNDS[scope_id]
-    rectangle = _wgs84_rectangle(*bounds)
-    return rectangle, zmin_for_extent(rectangle)
+    resolve_scope_id(scope_id)
+    if project_extent is None or project_extent.isEmpty():
+        raise ValueError('No Collar project extent is available yet. Load project layers first.')
+    buffered = buffer_wgs84_extent(project_extent, clamp_buffer_km(buffer_km))
+    return buffered, zmin_for_extent(buffered)
 
 
 def _layer_wgs84_extent(layer, project, wgs84):
@@ -285,12 +362,86 @@ def is_esri_imagery(provider_id):
     return provider_meta(provider_id)['kind'] == 'esri_imagery'
 
 
-def basemap_uri(provider_id, zmin=0, zmax=None):
+def basemap_uri(provider_id, zmin=0, zmax=None, extent=None):
     meta = provider_meta(provider_id)
     if meta['kind'] == 'esri_imagery':
         # Stop at Esri's deepest real level; QGIS enlarges it when zoomed in further.
-        return xyz_uri(meta['url'], zmin=zmin, zmax=clamp_zmax(zmax))
+        return xyz_uri(esri_proxy_url('satellite', extent), zmin=zmin, zmax=clamp_zmax(zmax))
+    if provider_id == 'esri_topo':
+        return xyz_uri(esri_proxy_url('topo', extent), zmin=zmin, zmax=22)
     return xyz_uri(meta['url'], zmin=zmin)
+
+
+def _layer_tree_node(layer):
+    return QgsProject.instance().layerTreeRoot().findLayer(layer.id())
+
+
+def pause_managed_basemap(layer):
+    node = _layer_tree_node(layer)
+    if node is None:
+        return
+    if node.itemVisibilityChecked():
+        layer.setCustomProperty('collar/basemap_paused', True)
+        node.setItemVisibilityChecked(False)
+
+
+def resume_managed_basemap(layer):
+    if not layer.customProperty('collar/basemap_paused'):
+        return
+    node = _layer_tree_node(layer)
+    layer.removeCustomProperty('collar/basemap_paused')
+    if node is not None:
+        node.setItemVisibilityChecked(True)
+
+
+def pause_managed_basemaps():
+    for layer in managed_basemap_layers():
+        pause_managed_basemap(layer)
+
+
+def canvas_wgs84_extent(canvas):
+    if canvas is None:
+        return None
+    extent = canvas.extent()
+    if extent is None or extent.isEmpty():
+        return None
+    source = canvas.mapSettings().destinationCrs()
+    wgs84 = QgsCoordinateReferenceSystem('EPSG:4326')
+    if source.isValid() and source != wgs84:
+        extent = QgsCoordinateTransform(source, wgs84, QgsProject.instance()).transformBoundingBox(
+            extent
+        )
+    return extent
+
+
+def clip_managed_basemaps(canvas):
+    """Hide Collar basemaps when the canvas is outside the project area, so QGIS stops requesting tiles."""
+    view = canvas_wgs84_extent(canvas)
+    view_box = (
+        None
+        if view is None
+        else (view.xMinimum(), view.yMinimum(), view.xMaximum(), view.yMaximum())
+    )
+    for layer in managed_basemap_layers():
+        allowed = _parse_extent_property(layer.customProperty('collar/basemap_extent'))
+        allowed_box = (
+            None
+            if allowed is None
+            else (
+                allowed.xMinimum(),
+                allowed.yMinimum(),
+                allowed.xMaximum(),
+                allowed.yMaximum(),
+            )
+        )
+        if not basemap_session_active() or is_legacy_wide_scope(
+            layer.customProperty('collar/basemap_scope')
+        ):
+            pause_managed_basemap(layer)
+        elif view_box is None or allowed_box is None or extents_intersect(view_box, allowed_box):
+            resume_managed_basemap(layer)
+        else:
+            pause_managed_basemap(layer)
 
 
 def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None, zmax=None):
@@ -304,7 +455,28 @@ def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None
             zmin = 0
     if zmax is None:
         zmax = layer.customProperty('collar/basemap_zmax')
-    uri = basemap_uri(provider_id, zmin=zmin, zmax=zmax)
+    if extent_wgs84 is not None:
+        apply_layer_extent(layer, extent_wgs84)
+        layer.setCustomProperty(
+            'collar/basemap_extent',
+            ','.join(
+                str(value)
+                for value in (
+                    extent_wgs84.xMinimum(),
+                    extent_wgs84.yMinimum(),
+                    extent_wgs84.xMaximum(),
+                    extent_wgs84.yMaximum(),
+                )
+            ),
+        )
+    uri = basemap_uri(
+        provider_id,
+        zmin=zmin,
+        zmax=zmax,
+        extent=extent_wgs84
+        if extent_wgs84 is not None
+        else _parse_extent_property(layer.customProperty('collar/basemap_extent')),
+    )
     meta = provider_meta(provider_id)
     if layer.source() != uri:
         renderer = layer.renderer().clone() if layer.renderer() else None
@@ -321,20 +493,6 @@ def update_managed_basemap(layer, provider_id=None, zmin=None, extent_wgs84=None
         layer.removeCustomProperty('collar/basemap_zmax')
     layer.resampleFilter().setZoomedInResampler(QgsBilinearRasterResampler())
     ensure_attribution(layer, meta)
-    if extent_wgs84 is not None:
-        apply_layer_extent(layer, extent_wgs84)
-        layer.setCustomProperty(
-            'collar/basemap_extent',
-            ','.join(
-                str(value)
-                for value in (
-                    extent_wgs84.xMinimum(),
-                    extent_wgs84.yMinimum(),
-                    extent_wgs84.xMaximum(),
-                    extent_wgs84.yMaximum(),
-                )
-            ),
-        )
     layer.triggerRepaint()
 
 
@@ -351,11 +509,21 @@ def _parse_extent_property(value):
 
 
 def restore_managed_basemaps(*_):
+    install_ticket_preprocessor()
     for layer in QgsProject.instance().mapLayers().values():
         raw = layer.customProperty('collar/basemap')
         if not raw or not isinstance(layer, QgsRasterLayer):
             continue
         provider_id = resolve_provider_id(raw)
+        needs_ticket = provider_id in ('esri_imagery', 'esri_topo')
+        if (
+            not basemap_session_active()
+            or (needs_ticket and (not _basemap_ticket or not _esri_available))
+            or is_legacy_wide_scope(layer.customProperty('collar/basemap_scope'))
+        ):
+            pause_managed_basemap(layer)
+            continue
+        resume_managed_basemap(layer)
         extent = _parse_extent_property(layer.customProperty('collar/basemap_extent'))
         try:
             zmin = int(layer.customProperty('collar/basemap_zmin', 0))
@@ -395,6 +563,7 @@ class ImageryZoomWatcher:
             layer
             for layer in managed_basemap_layers()
             if is_esri_imagery(resolve_provider_id(layer.customProperty('collar/basemap')))
+            and not layer.customProperty('collar/basemap_paused')
         ]
 
     def view(self):
@@ -420,6 +589,7 @@ class ImageryZoomWatcher:
         return view_zoom(mercator.width() / width), lonlat
 
     def check(self):
+        clip_managed_basemaps(self.canvas)
         if not self.esri_layers():
             return
         try:
@@ -469,8 +639,10 @@ def start_imagery(canvas):
     """Follow the canvas so Esri imagery zooms as deep as Esri has imagery."""
     global _watcher
     stop_imagery()
+    install_ticket_preprocessor()
     if canvas is not None:
         _watcher = ImageryZoomWatcher(canvas)
+        clip_managed_basemaps(canvas)
     return _watcher
 
 
@@ -479,6 +651,7 @@ def stop_imagery():
     if _watcher is not None:
         _watcher.stop()
         _watcher = None
+    remove_ticket_preprocessor()
 
 
 def esri_zmax_for(extent_wgs84):
@@ -508,7 +681,10 @@ def has_managed_basemap(provider_id=None):
         raw = layer.customProperty('collar/basemap')
         if not raw:
             source = unquote(layer.source()) if isinstance(layer, QgsRasterLayer) else ''
-            if 'World_Imagery/MapServer/tile' in source:
+            if (
+                'World_Imagery/MapServer/tile' in source
+                or '/api/maps/tiles/esri/satellite/' in source
+            ):
                 return provider_id in (None, 'esri_imagery')
             continue
         resolved = resolve_provider_id(raw)
@@ -554,19 +730,10 @@ def add_basemap(
     provider_id = resolve_provider_id(provider_id)
     scope_id = resolve_scope_id(scope_id)
     buffer_km = clamp_buffer_km(buffer_km)
-    project_extent = (
-        resolve_project_extent(organisation, project, api_bounds=api_bounds)
-        if scope_id == 'project'
-        else None
-    )
+    project_extent = resolve_project_extent(organisation, project, api_bounds=api_bounds)
     extent, zmin = scope_extent(scope_id, project_extent, buffer_km)
     meta = provider_meta(provider_id)
-    # State and national scopes start at the default; the canvas watcher refines it.
-    zmax = (
-        esri_zmax_for(project_extent)
-        if is_esri_imagery(provider_id) and scope_id == 'project'
-        else DEFAULT_ZMAX
-    )
+    zmax = esri_zmax_for(project_extent) if is_esri_imagery(provider_id) else DEFAULT_ZMAX
 
     existing = managed_basemap_layers()
     if replace_existing and existing:
@@ -590,9 +757,10 @@ def add_basemap(
 
     for layer in QgsProject.instance().mapLayers().values():
         raw = layer.customProperty('collar/basemap')
-        legacy_esri = isinstance(
-            layer, QgsRasterLayer
-        ) and 'World_Imagery/MapServer/tile' in unquote(layer.source())
+        legacy_esri = isinstance(layer, QgsRasterLayer) and (
+            'World_Imagery/MapServer/tile' in unquote(layer.source())
+            or '/api/maps/tiles/esri/satellite/' in unquote(layer.source())
+        )
         if resolve_provider_id(raw) == provider_id or (
             provider_id == 'esri_imagery' and legacy_esri and not raw
         ):
@@ -609,7 +777,7 @@ def add_basemap(
                 zoom_canvas_to_extent(canvas, extent)
                 return layer
 
-    uri = basemap_uri(provider_id, zmin=zmin, zmax=zmax)
+    uri = basemap_uri(provider_id, zmin=zmin, zmax=zmax, extent=extent)
     layer = QgsRasterLayer(uri, meta['name'], 'wms')
     if not layer.isValid():
         raise ValueError(

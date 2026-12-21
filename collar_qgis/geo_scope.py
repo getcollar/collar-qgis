@@ -2,33 +2,14 @@
 
 from math import ceil, cos, log2, pi
 
-DEFAULT_BUFFER_KM = 50
+DEFAULT_BUFFER_KM = 25
 MIN_BUFFER_KM = 5
-MAX_BUFFER_KM = 500
+MAX_BUFFER_KM = 50
 DEFAULT_PROVIDER = 'esri_imagery'
 DEFAULT_SCOPE = 'project'
 
-SCOPE_BOUNDS = {
-    'australia': (112.5, -44.0, 154.0, -9.5),
-    'wa': (112.5, -35.5, 129.0, -13.5),
-    'sa': (129.0, -38.2, 141.0, -25.8),
-    'nt': (129.0, -26.2, 138.2, -10.8),
-    'qld': (137.8, -29.3, 153.6, -9.1),
-    'nsw': (140.9, -37.6, 153.7, -28.1),
-    'vic': (140.9, -39.3, 150.1, -33.9),
-    'tas': (143.8, -43.8, 148.6, -39.4),
-}
-
 SCOPE_LABELS = [
     ('project', 'Project area'),
-    ('australia', 'Australia'),
-    ('wa', 'Western Australia'),
-    ('sa', 'South Australia'),
-    ('nt', 'Northern Territory'),
-    ('qld', 'Queensland'),
-    ('nsw', 'New South Wales'),
-    ('vic', 'Victoria'),
-    ('tas', 'Tasmania'),
 ]
 
 PROVIDER_LABELS = [
@@ -38,6 +19,16 @@ PROVIDER_LABELS = [
 ]
 
 LEGACY_BASEMAP_IDS = {'esri_world_imagery': 'esri_imagery'}
+LEGACY_WIDE_SCOPES = {
+    'australia',
+    'wa',
+    'sa',
+    'nt',
+    'qld',
+    'nsw',
+    'vic',
+    'tas',
+}
 
 
 def clamp_buffer_km(value, default=DEFAULT_BUFFER_KM):
@@ -55,7 +46,11 @@ def resolve_provider_id(value):
 
 
 def resolve_scope_id(value):
-    return value if value in dict(SCOPE_LABELS) else DEFAULT_SCOPE
+    return DEFAULT_SCOPE
+
+
+def is_legacy_wide_scope(value):
+    return str(value or '') in LEGACY_WIDE_SCOPES
 
 
 def buffer_bounds(west, south, east, north, buffer_km):
@@ -70,6 +65,34 @@ def buffer_bounds(west, south, east, north, buffer_km):
         south - lat_pad,
         east + lon_pad,
         north + lat_pad,
+    )
+
+
+def format_bbox(west, south, east, north):
+    return '{:.6f},{:.6f},{:.6f},{:.6f}'.format(west, south, east, north)
+
+
+def esri_tile_query(west, south, east, north):
+    """Query string for Collar Esri tiles. The tile ticket is a request header, not a URL param."""
+    return 'bbox=' + format_bbox(west, south, east, north)
+
+
+def esri_provider_enabled(providers):
+    """True unless Collar explicitly disabled Esri for this organisation."""
+    if not isinstance(providers, dict):
+        return True
+    return providers.get('esri') is not False
+
+
+def extents_intersect(first, second):
+    """True when two WGS84 boxes (west, south, east, north) overlap."""
+    if first is None or second is None:
+        return False
+    return (
+        first[0] < second[2]
+        and first[2] > second[0]
+        and first[1] < second[3]
+        and first[3] > second[1]
     )
 
 

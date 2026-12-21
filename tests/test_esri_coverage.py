@@ -22,8 +22,9 @@ def answers(points, deepest):
 
 class EsriCoverageTest(unittest.TestCase):
     def test_tiles_are_fixed_esri_urls_without_placeholders(self):
-        self.assertTrue(TILES.startswith('https://services.arcgisonline.com/'))
-        self.assertIn('blankTile=false', TILES)
+        self.assertTrue(TILES.startswith('https://app.getcollar.io/api/maps/tiles/esri/satellite/'))
+        self.assertNotIn('arcgisonline.com', TILES)
+        self.assertNotIn('token=', TILES)
 
     def test_tile_for_matches_web_mercator(self):
         self.assertEqual(tile_for(0, 0, 1), (1, 1))

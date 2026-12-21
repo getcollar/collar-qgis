@@ -7,7 +7,13 @@ WRITE_TIMEOUT_MS = 45_000
 def format_http_error(status, message):
     """Turn common Collar HTTP failures into actionable plugin copy."""
     if status == 401:
-        return 'Session expired. Sign out, then connect to Collar again.'
+        return 'Session expired. Connect to Collar again.'
+    if status == 429:
+        return (
+            message
+            if message and message != 'Request rejected'
+            else 'Too many requests. Wait a moment and try again.'
+        )
     if status == 413:
         return (
             message

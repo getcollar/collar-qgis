@@ -36,8 +36,13 @@ from .basemaps import (
 )
 from .basemaps import (
     credit_html,
+    current_basemap_ticket,
+    esri_available,
     has_managed_basemap,
     restore_managed_basemaps,
+    set_basemap_session,
+    set_basemap_ticket,
+    set_esri_available,
     start_imagery,
     stop_imagery,
 )
@@ -62,6 +67,8 @@ from .geo_scope import (
     DEFAULT_SCOPE,
     MAX_BUFFER_KM,
     MIN_BUFFER_KM,
+    clamp_buffer_km,
+    esri_provider_enabled,
 )
 from .layers import (
     add_features,
@@ -87,7 +94,6 @@ from .ui import (
     SettingsDialog,
     brand_header,
     fill_provider_combo,
-    fill_scope_combo,
     preferences,
     style,
 )
@@ -144,6 +150,7 @@ class CollarPlugin:
         body = QWidget()
         body.setObjectName('CollarPanel')
         body.setStyleSheet(style())
+        self.panel = body
         layout = QVBoxLayout(body)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
@@ -284,6 +291,9 @@ class CollarPlugin:
         self.count_timer = QTimer(self.dock)
         self.count_timer.timeout.connect(self.update_count)
         self.count_timer.start(3000)
+        self.ticket_timer = QTimer(self.dock)
+        self.ticket_timer.setSingleShot(True)
+        self.ticket_timer.timeout.connect(self.refresh_basemap_ticket)
         self.set_busy(False)
         self.update_connection('checking' if self.store.auth_id else 'disconnected')
         if self.store.auth_id:
@@ -334,7 +344,49 @@ class CollarPlugin:
         ):
             self.timer.start(self.preferences['seconds'] * 1000)
 
+    def apply_panel_style(self):
+        panel = getattr(self, 'panel', None)
+        if panel is not None:
+            panel.setStyleSheet(style())
+
+    def _forget_session(self):
+        token = self.store.read()
+        had_session = bool(self.store.auth_id)
+        self.store.clear()
+        if getattr(self, 'ticket_timer', None):
+            self.ticket_timer.stop()
+        set_basemap_session(False)
+        self.identity = None
+        if getattr(self, 'login', None):
+            self.login.stop()
+        return token, had_session
+
+    def _reset_workspace_lists(self):
+        if not getattr(self, 'organisations', None):
+            return
+        self.organisations.blockSignals(True)
+        self.projects.blockSignals(True)
+        self.organisations.clear()
+        self.projects.clear()
+        self.organisations.blockSignals(False)
+        self.projects.blockSignals(False)
+        self.layer_list.clear()
+        for layer in connected_layers():
+            if layer.isEditable():
+                layer.rollBack()
+            layer.setReadOnly(True)
+
+    def expire_session(self):
+        token = self.store.read()
+        self.update_connection('expired')
+        if token:
+            request('POST', '/api/auth/sign-out', token, None, {}, lambda *_: None)
+
     def update_connection(self, state):
+        if state == 'expired' and (self.store.auth_id or self.identity):
+            self._forget_session()
+            self.generation += 1
+            self._reset_workspace_lists()
         self.connection_state = state
         labels = {
             'disconnected': 'Disconnected',
@@ -344,9 +396,10 @@ class CollarPlugin:
             'expired': 'Session expired',
         }
         self.connection_badge.setText(labels[state])
-        has_session = bool(self.store.auth_id)
+        has_session = bool(self.store.auth_id) and state not in ('expired', 'disconnected')
         self.connect_button.setVisible(not has_session)
         self.signout_button.setVisible(has_session)
+        self.apply_panel_style()
         user = self.identity or {}
         name = (
             user.get('name')
@@ -358,7 +411,7 @@ class CollarPlugin:
         self.account_email.setText(str(user.get('email') or ''))
         self.account_email.setVisible(bool(user.get('email')))
         if state == 'expired':
-            self.status.setText('Your session has expired. Sign out, then connect again.')
+            self.status.setText('Your session has expired. Connect to Collar again.')
         # Pause auto-refresh on failures/disconnects. Successful calls may restore the
         # Connected badge without clearing the pause — manual Refresh / a clean load does.
         if state in ('issue', 'expired', 'disconnected'):
@@ -372,6 +425,8 @@ class CollarPlugin:
             self.identity = result['user']
             self.refresh_paused = False
             self.update_connection('connected')
+            set_basemap_session(True)
+            self.refresh_basemap_ticket()
             self.fetch_organisations()
 
         self.call('GET', '/api/v1/me', None, loaded)
@@ -388,6 +443,7 @@ class CollarPlugin:
         if self.controls:
             self.controls[-1].setVisible(bool(self.upload_id))
             self.controls[-1].setEnabled(bool(self.upload_id))
+        self.apply_panel_style()
 
     def notify(self, text):
         self.status.setText(text)
@@ -422,10 +478,10 @@ class CollarPlugin:
             if error:
                 status = getattr(task, 'http_status', None)
                 if not anonymous and status == 401:
-                    self.update_connection('expired')
+                    self.expire_session()
                 elif not anonymous and (
                     getattr(task, 'connection_error', False)
-                    or status in (408, 413, 500, 502, 503, 504)
+                    or status in (408, 413, 429, 500, 502, 503, 504)
                 ):
                     self.update_connection('issue')
                 self.progress.setRange(0, 0)
@@ -1389,8 +1445,9 @@ class CollarPlugin:
         layout = QVBoxLayout(dialog)
         layout.addWidget(
             QLabel(
-                'Choose provider and geographic scope before the basemap is added. '
-                'Collar credentials are never sent to tile providers.'
+                'Choose a provider before the basemap is added. '
+                'Esri maps load through Collar while you are signed in, and stay within the project area '
+                'plus at most 50 km. Your sign-in details are never sent to Esri or OpenStreetMap.'
             )
         )
         bounds = self.current_project_bounds()
@@ -1409,8 +1466,7 @@ class CollarPlugin:
         else:
             layout.addWidget(
                 QLabel(
-                    'No Collar project bounds are available yet. Prefer Australia or a state '
-                    'scope, or load project layers first and try again.'
+                    'No Collar project bounds are available yet. Load project layers first and try again.'
                 )
             )
         provider_box = QComboBox()
@@ -1418,24 +1474,13 @@ class CollarPlugin:
         provider_box.setCurrentIndex(max(0, provider_box.findData(provider)))
         layout.addWidget(QLabel('Provider'))
         layout.addWidget(provider_box)
-        scope_box = QComboBox()
-        fill_scope_combo(scope_box)
-        # Default to project area when Collar bounds exist; otherwise keep the last choice.
-        if bounds and scope_box.findData('project') >= 0:
-            scope_box.setCurrentIndex(scope_box.findData('project'))
-        else:
-            scope_box.setCurrentIndex(max(0, scope_box.findData(scope)))
-        layout.addWidget(QLabel('Geographic scope'))
-        layout.addWidget(scope_box)
         buffer_box = QDoubleSpinBox()
         buffer_box.setRange(MIN_BUFFER_KM, MAX_BUFFER_KM)
         buffer_box.setDecimals(0)
         buffer_box.setSuffix(' km')
         buffer_box.setSingleStep(5)
         buffer_box.setValue(buffer_km)
-        layout.addWidget(
-            QLabel('Project-area buffer (left/right/up/down when scope is Project area)')
-        )
+        layout.addWidget(QLabel('Project-area buffer (up to 50 km)'))
         layout.addWidget(buffer_box)
         hint = QLabel(
             'Project area uses the selected Collar project’s hole and feature bounds, plus the buffer. '
@@ -1452,8 +1497,8 @@ class CollarPlugin:
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         provider = provider_box.currentData()
-        scope = scope_box.currentData()
-        buffer_km = buffer_box.value()
+        scope = DEFAULT_SCOPE
+        buffer_km = clamp_buffer_km(buffer_box.value())
         self.preferences['basemapProvider'] = provider
         self.preferences['basemapScope'] = scope
         self.preferences['basemapBufferKm'] = buffer_km
@@ -1467,10 +1512,68 @@ class CollarPlugin:
 
     def add_basemap(self, _checked=False, *, prompt=True):
         # QPushButton.clicked emits a checked bool; keep prompt keyword-only.
+        if not self.identity:
+            self.error('Connect to Collar first.')
+            return
         options = self.basemap_options(prompt=prompt)
         if not options:
             return
         provider, scope, buffer_km = options
+        if provider in ('esri_imagery', 'esri_topo'):
+            self.refresh_basemap_ticket(
+                lambda: self._install_esri_basemap(provider, scope, buffer_km)
+            )
+            return
+        set_basemap_session(True)
+        self._install_basemap(provider, scope, buffer_km)
+
+    def _install_esri_basemap(self, provider, scope, buffer_km):
+        if not esri_available() or not current_basemap_ticket():
+            self.error(
+                'Esri basemaps are not available for this organisation. '
+                'Choose OpenStreetMap, or ask an administrator.'
+            )
+            return
+        self._install_basemap(provider, scope, buffer_km)
+
+    def refresh_basemap_ticket(self, done=None):
+        installing = callable(done)
+
+        def saved(result):
+            result = result if isinstance(result, dict) else {}
+            set_esri_available(esri_provider_enabled(result.get('providers')))
+            ticket = result.get('ticket')
+            set_basemap_session(True)
+            set_basemap_ticket(ticket if isinstance(ticket, str) else None)
+            restore_managed_basemaps()
+            self._schedule_ticket_refresh(result.get('ticketExpiresAt'))
+            if installing:
+                done()
+
+        def failed(error, _task):
+            if installing:
+                self.error(error)
+                return
+            timer = getattr(self, 'ticket_timer', None)
+            if timer is not None and self.store.auth_id:
+                timer.start(5 * 60 * 1000)
+
+        self.call('GET', '/api/v1/maps/basemap', None, saved, on_error=failed)
+
+    def _schedule_ticket_refresh(self, expires_at):
+        timer = getattr(self, 'ticket_timer', None)
+        if timer is None:
+            return
+        timer.stop()
+        if not self.store.auth_id:
+            return
+        try:
+            wait_s = float(expires_at) - datetime.now(timezone.utc).timestamp() - 120
+        except (TypeError, ValueError):
+            wait_s = 10 * 60 * 60
+        timer.start(min(int(max(30, wait_s) * 1000), 2_147_000_000))
+
+    def _install_basemap(self, provider, scope, buffer_km):
         try:
             layer = install_basemap(
                 provider_id=provider,
@@ -1489,11 +1592,7 @@ class CollarPlugin:
                 layer.name()
                 + (' updated' if replaced else ' added')
                 + ' · scoped to '
-                + (
-                    'project area (+{} km)'.format(int(buffer_km))
-                    if scope == 'project'
-                    else scope.replace('_', ' ')
-                )
+                + 'project area (+{} km)'.format(int(buffer_km))
                 + '.'
             )
         except Exception as error:
@@ -1640,26 +1739,14 @@ class CollarPlugin:
         if self.move_review:
             self.move_review.dispose()
         self.set_busy(True)
-        had_session = bool(self.store.auth_id)
-        token = self.store.read()
-        self.store.clear()
-        self.identity = None
-        self.login.stop()
+        token, had_session = self._forget_session()
         self.update_connection('disconnected')
         self.generation += 1
+        self._reset_workspace_lists()
 
         def finished(_result, error):
             if self.closed:
                 return
-            self.organisations.blockSignals(True)
-            self.projects.blockSignals(True)
-            self.organisations.clear()
-            self.projects.clear()
-            self.organisations.blockSignals(False)
-            self.projects.blockSignals(False)
-            self.layer_list.clear()
-            for layer in connected_layers():
-                layer.setReadOnly(True)
             self.set_busy(False)
             if error:
                 self.error(
@@ -1693,6 +1780,8 @@ class CollarPlugin:
             self.login.stop()
             self.timer.stop()
             self.count_timer.stop()
+            if getattr(self, 'ticket_timer', None):
+                self.ticket_timer.stop()
             self.iface.removeDockWidget(self.dock)
             self.dock.deleteLater()
         self.iface.removePluginVectorMenu('Collar', self.action)

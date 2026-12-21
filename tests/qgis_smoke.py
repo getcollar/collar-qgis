@@ -168,7 +168,7 @@ plugin.call = lambda method, path, body, done, **kwargs: (
 )
 plugin.fetch_organisations = lambda: None
 plugin.fetch_identity()
-assert seen == ['/api/v1/me']
+assert seen == ['/api/v1/me', '/api/v1/maps/basemap']
 assert plugin.connection_state == 'connected' and plugin.timer.isActive()
 assert plugin.connect_button.isHidden() and not plugin.signout_button.isHidden()
 assert plugin.account_name.text() == '<b>Demo planner</b>'
@@ -192,7 +192,7 @@ prefs = preferences(plugin.preferences_store)
 assert prefs['enabled'] is True and prefs['seconds'] == 300 and prefs['basemap'] is False
 assert prefs['basemapProvider'] == 'esri_imagery'
 assert prefs['basemapScope'] == 'project'
-assert prefs['basemapBufferKm'] == 50
+assert prefs['basemapBufferKm'] == 25
 assert {
     'collar/autoRefreshEnabled',
     'collar/refreshSeconds',
@@ -209,9 +209,11 @@ plugin.preferences_store.data['collar/refreshSeconds'] = -1
 assert preferences(plugin.preferences_store)['seconds'] == 120
 plugin.preferences_store.data['collar/refreshSeconds'] = 'invalid'
 assert preferences(plugin.preferences_store)['seconds'] == 120
-# Expired sessions never show Connect until local sign-out; identity is cleared on sign-out.
+# An expired session signs out locally and offers Connect immediately.
 plugin.update_connection('expired')
-assert not plugin.timer.isActive() and plugin.connect_button.isHidden()
+assert not plugin.timer.isActive()
+assert not plugin.connect_button.isHidden() and plugin.signout_button.isHidden()
+assert plugin.identity is None and plugin.store.auth_id == ''
 plugin.call = original_call
 plugin.fetch_organisations = original_orgs
 import collar_qgis.plugin as plugin_module
@@ -236,11 +238,9 @@ def deferred_request(method, path, token, organisation, body, callback):
 
 
 plugin_module.request = deferred_request
-plugin.call('GET', '/api/v1/me', None, lambda result: None)
-tasks[-1].http_status = 401
-callbacks[-1](None, 'Session expired. Sign out, then connect to Collar again.')
-assert plugin.connection_state == 'expired' and not plugin.timer.isActive()
-assert plugin.connect_button.isHidden()
+plugin.store.auth_id = 'test-auth'
+plugin.identity = {'name': 'Demo planner', 'email': 'kai@collar.local'}
+plugin.update_connection('connected')
 plugin.call('GET', '/api/v1/me', None, lambda result: None)
 tasks[-1].connection_error = True
 callbacks[-1](None, 'Could not reach Collar.')
@@ -250,11 +250,16 @@ plugin.call('GET', '/api/v1/me', None, lambda result: None)
 callbacks[-1]({}, None)
 assert plugin.connection_state == 'connected'
 assert plugin.refresh_paused and not plugin.timer.isActive()
+plugin.call('GET', '/api/v1/me', None, lambda result: None)
+tasks[-1].http_status = 401
+callbacks[-1](None, 'Session expired. Connect to Collar again.')
+assert plugin.connection_state == 'expired' and not plugin.timer.isActive()
+assert not plugin.connect_button.isHidden() and plugin.signout_button.isHidden()
+assert plugin.identity is None and plugin.store.auth_id == ''
 plugin.refresh_paused = False
-# Auto-refresh was switched off in the settings checks above; turn it back on.
 plugin.preferences['enabled'] = True
 plugin.configure_refresh()
-assert plugin.timer.isActive()
+assert not plugin.timer.isActive()
 plugin_module.request = lambda method, path, token, organisation, body, callback: callback({}, None)
 plugin.signout()
 plugin_module.request = original_request
@@ -304,7 +309,12 @@ assert loaded.editFormConfig().readOnly(loaded.fields().indexFromName('revision'
 from qgis.core import Qgis
 from qgis.PyQt.QtGui import QColor
 
-from collar_qgis.basemaps import add_basemap, has_raster_basemap
+from collar_qgis.basemaps import (
+    add_basemap,
+    has_raster_basemap,
+    set_basemap_session,
+    set_basemap_ticket,
+)
 from collar_qgis.layers import archive_combined_layer, connected_layers
 
 loaded.setCustomProperty('collar/managed', False)
@@ -537,15 +547,27 @@ from qgis.core import QgsProviderRegistry
 assert 'wms' in QgsProviderRegistry.instance().providerList(), (
     'Load the QGIS provider plugins for the XYZ basemap test'
 )
-basemap = add_basemap(provider_id='esri_imagery', scope_id='australia')
+set_basemap_session(True)
+set_basemap_ticket('smoke-ticket')
+basemap = add_basemap(
+    provider_id='esri_imagery',
+    api_bounds={'minLng': 121.0, 'minLat': -30.1, 'maxLng': 121.2, 'maxLat': -29.9},
+)
 assert basemap.isValid() and has_raster_basemap()
 assert basemap.providerType() == 'wms'
-assert 'authcfg' not in basemap.source() and 'token' not in basemap.source()
+assert 'authcfg' not in basemap.source() and 'token=' not in basemap.source()
+assert 'arcgisonline.com' not in basemap.source()
 assert 'Esri' in basemap.metadata().rights()[0]
 assert 'Esri' in basemap.serverProperties().attribution()
 assert root.children()[-1].layerId() == basemap.id()
 assert root.customLayerOrder()[-1].id() == basemap.id()
-assert add_basemap(provider_id='esri_imagery', scope_id='australia').id() == basemap.id()
+assert (
+    add_basemap(
+        provider_id='esri_imagery',
+        api_bounds={'minLng': 121.0, 'minLat': -30.1, 'maxLng': 121.2, 'maxLat': -29.9},
+    ).id()
+    == basemap.id()
+)
 assert (
     len(
         [
@@ -556,7 +578,7 @@ assert (
     )
     == 1
 )
-# Esri imagery loads straight from Esri through the QGIS XYZ provider, capped at
+# Esri imagery loads through Collar's tile proxy via the QGIS XYZ provider, capped at
 # Esri's deepest real level for the area so QGIS enlarges it instead of asking for
 # tiles Esri does not have. No local tile server is involved.
 from urllib.parse import quote, unquote
@@ -566,6 +588,10 @@ from collar_qgis.esri_coverage import DEFAULT_ZMAX, TILES, sample_points, tile_f
 
 source = unquote(basemap.source())
 assert TILES in source and '127.0.0.1' not in source, source
+assert 'arcgisonline.com' not in source, source
+assert 'smoke-ticket' not in source, source
+assert 't=' not in source, source
+assert 'bbox=' in source, source
 assert 'zmax=' + str(DEFAULT_ZMAX) in source
 assert basemap.customProperty('collar/basemap_zmax') == DEFAULT_ZMAX
 
@@ -613,7 +639,8 @@ assert (
     'Esri' in basemap.metadata().rights()[0] and 'Esri' in basemap.serverProperties().attribution()
 )
 assert basemap.resampleFilter().zoomedInResampler().type() == 'bilinear'
-assert 'authcfg' not in basemap.source() and 'token' not in basemap.source()
+assert 'authcfg' not in basemap.source() and 'token=' not in basemap.source()
+assert 'arcgisonline.com' not in basemap.source()
 basemap.setCustomProperty('collar/basemap_zmax', 18)
 basemaps.restore_esri_basemaps()
 assert 'zmax=18' in unquote(basemap.source())
@@ -652,9 +679,9 @@ try:
     watch_canvas.setExtent(to_mercator.transformBoundingBox(QgsRectangle(112.5, -44, 154, -9.5)))
     watcher.check()
     assert probes == [] and 'zmax=18' in unquote(basemap.source())
-    perth = to_mercator.transform(QgsPointXY(115.86, -31.95))
+    site = to_mercator.transform(QgsPointXY(121.1, -30.0))
     watch_canvas.setExtent(
-        QgsRectangle(perth.x() - 600, perth.y() - 600, perth.x() + 600, perth.y() + 600)
+        QgsRectangle(site.x() - 600, site.y() - 600, site.x() + 600, site.y() + 600)
     )
     watcher.check()
     assert len(probes) == 1, probes
@@ -662,6 +689,13 @@ try:
     assert basemap.customProperty('collar/basemap_zmax') == 19
     watcher.check()
     assert len(probes) == 1
+    perth = to_mercator.transform(QgsPointXY(115.86, -31.95))
+    watch_canvas.setExtent(
+        QgsRectangle(perth.x() - 600, perth.y() - 600, perth.x() + 600, perth.y() + 600)
+    )
+    watcher.check()
+    assert len(probes) == 1
+    assert basemap.customProperty('collar/basemap_paused')
 finally:
     basemaps.ZoomProbe = real_probe
     watcher.stop()
@@ -679,7 +713,7 @@ user_source = user_basemap.source()
 basemaps.restore_esri_basemaps()
 assert user_basemap.source() == user_source
 QgsProject.instance().removeMapLayer(user_basemap.id())
-print('Direct Esri imagery, coverage zoom cap, loopback migration and canvas watcher passed')
+print('Collar Esri imagery, coverage zoom cap, loopback migration and canvas watcher passed')
 print('Runtime: ' + Qgis.QGIS_VERSION)
 print(
     'Separate footprint layers, legacy migration, organisation styling, style preservation and optional XYZ basemap passed'

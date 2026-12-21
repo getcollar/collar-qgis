@@ -8,7 +8,7 @@ reviewed spatial edits and publishing for exploration and drilling teams.
 | --- | --- |
 | **QGIS** | 3.40 – 4.x (Windows, macOS, Linux) |
 | **Licence** | [GPL-2.0-or-later](LICENSE) |
-| **Status** | Beta (`0.5.1`) |
+| **Status** | Beta (`0.5.2`) |
 | **Homepage / usage** | https://getcollar.io/support/maps/collar-for-qgis |
 | **Product page** | https://getcollar.io/integrations/qgis |
 | **Issues** | https://github.com/getcollar/collar-qgis/issues |
@@ -28,7 +28,7 @@ No pip packages or separate runtime dependencies are required beyond QGIS itself
 
 ```sh
 python3 scripts/package.py
-# → dist/collar_qgis-0.5.1.zip
+# → dist/collar_qgis-0.5.2.zip
 ```
 
 Then install that ZIP in QGIS as above. Use only builds you trust.
@@ -49,8 +49,9 @@ When the plugin is accepted on [plugins.qgis.org](https://plugins.qgis.org/), in
 5. Select **Sync changes to Collar**, review creates/updates/deletions and confirm.
    Automatic refresh defaults to every two minutes and skips editing sessions or pending changes.
    After connection failures or timeouts it pauses until you refresh or reconnect.
-   Open **Settings** to change its frequency, disable it, or configure basemap provider,
-   geographic scope (project area / Australia / state) and project buffer (default 50 km).
+   Open **Settings** to change its frequency, disable it, or configure basemap provider
+   and project buffer (default 25 km, at most 50 km). Esri maps load through Collar while
+   you are signed in and stay within the project area.
 6. Conflicts retain the local copy and open a local-versus-Collar comparison. Review it before
    **Review conflicts / reload layer**. Reload requires confirmation and discards the active
    layer’s local edits. There is no permission-bypassing force overwrite.

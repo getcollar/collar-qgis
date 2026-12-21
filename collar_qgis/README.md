@@ -14,8 +14,9 @@ No pip packages are required. An active Collar organisation account is required.
 
 1. Choose **Connect to Collar** and sign in in your browser.
 2. Select an organisation and project, then **Load layers**.
-   Optional basemaps (Esri Imagery, Esri Topo, OpenStreetMap) can be scoped to the
-   project area (default 50 km buffer), Australia, or a state in Settings.
+   Optional basemaps (Esri World Imagery, Esri World Topographic, OpenStreetMap) load
+   through Collar while you are signed in and stay within the project area
+   (default 25 km buffer, at most 50 km).
 3. Edit supported layers with normal QGIS tools, save the project, then **Sync changes to Collar**.
    Publish categories include Work areas, Hazards, Boundaries, Annotations, Markers / POIs and Tracks.
    The layer tree mirrors Maps: **Drill holes**, **Disturbance**, **Project layers**,

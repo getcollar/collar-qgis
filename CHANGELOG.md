@@ -3,6 +3,29 @@
 All notable changes to Collar for QGIS are recorded here. Version numbers match
 `collar_qgis/metadata.txt`.
 
+## 0.5.2
+
+This version lines the plugin up with current Collar Maps and the live map
+service. Sign in as usual; if your account uses two-step verification, complete
+it in the browser when you connect.
+
+- **Esri maps through Collar.** World Imagery and World Topographic now load
+  while you are signed in, through Collar — the same path as the web and field
+  apps. There is no map key stored in QGIS. OpenStreetMap is unchanged. Signing
+  out, or an expired session, pauses Esri maps until you connect again. If Esri
+  is turned off for your organisation, choose OpenStreetMap.
+- **Project area only.** Basemaps stay around the selected project. The buffer
+  around that area is **25 km** by default, and you can raise it to **50 km**.
+  Australia-wide and state-wide options are gone. Older projects that used those
+  scopes stay hidden until you add a basemap again.
+- **Credits.** Esri maps use Collar's current "Powered by Esri" wording,
+  including Vantor on imagery.
+- **Existing QGIS projects.** Direct Esri layers and older Collar basemap layers
+  switch to the new Collar map URLs when you refresh or add a basemap again.
+- **Connect after expiry.** If your session expires, Connect is ready
+  immediately so you can sign in again.
+- **Refreshing layers.** Large working copies refresh more reliably.
+
 ## 0.5.1
 
 - Pass the QGIS plugin repository security scan, which blocked 0.5.0. Bandit
@@ -63,7 +86,7 @@ All notable changes to Collar for QGIS are recorded here. Version numbers match
   close zoom levels exist for the project area (and, once zoomed in, the area in
   view) and caps the layer there, so QGIS enlarges the deepest real imagery rather
   than showing "Map data not yet available" tiles. Layers added by an earlier
-  build switch over automatically.
+  build switch over automatically. (0.5.2 loads Esri through Collar instead.)
 - Fix KML/KMZ tracks that did not draw: a track made of several pieces
   (a KML MultiGeometry, loaded as a GeometryCollection) created a QGIS layer with
   no drawable geometry type. Cloud vector layers now split collections into

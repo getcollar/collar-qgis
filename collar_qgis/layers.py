@@ -228,6 +228,12 @@ def dirty(layer):
         return True
 
 
+def _provider_error(layer):
+    provider = layer.dataProvider()
+    last = provider.lastError() if provider is not None else ''
+    return last.strip() if last else ''
+
+
 def add_features(layer, features, kind, editing=False):
     additions = []
     for item in features:
@@ -284,7 +290,10 @@ def add_features(layer, features, kind, editing=False):
     )
     ok = outcome[0] if isinstance(outcome, tuple) else outcome
     if not ok:
-        raise ValueError('Could not save the local working layer')
+        detail = _provider_error(layer)
+        raise ValueError(
+            'Could not save the local working layer' + (' (' + detail + ')' if detail else '')
+        )
     layer.updateExtents()
 
 
@@ -900,21 +909,35 @@ def replace(layer, features):
     if dirty(layer):
         raise ValueError('Local edits are pending. Sync or review them before refreshing.')
     readonly = layer.readOnly()
-    layer.setReadOnly(False)
-    if not layer.startEditing():
-        layer.setReadOnly(readonly)
-        raise ValueError('Could not begin the local layer refresh')
-    try:
-        if not layer.deleteFeatures([f.id() for f in layer.getFeatures()]):
-            raise ValueError('Could not refresh the local working copy')
-        add_features(layer, features, layer.customProperty('collar/category'), editing=True)
-        if not layer.commitChanges():
-            raise ValueError('Could not save the refreshed working copy')
-    except Exception:
+    if layer.isEditable():
         layer.rollBack()
+    layer.setReadOnly(False)
+    provider = layer.dataProvider()
+    if provider is None:
+        layer.setReadOnly(readonly)
+        raise ValueError('Could not refresh the local working copy')
+    entered = bool(hasattr(provider, 'enterUpdateMode') and provider.enterUpdateMode())
+    try:
+        existing = [item.id() for item in layer.getFeatures()]
+        truncated = bool(existing and hasattr(provider, 'truncate') and provider.truncate())
+        if existing and not truncated and not provider.deleteFeatures(existing):
+            detail = _provider_error(layer)
+            raise ValueError(
+                'Could not refresh the local working copy' + (' (' + detail + ')' if detail else '')
+            )
+        if existing and not entered:
+            layer.reload()
+        add_features(layer, features, layer.customProperty('collar/category'), editing=False)
+        layer.updateExtents()
+    except Exception:
+        if layer.isEditable():
+            layer.rollBack()
         raise
     finally:
+        if entered:
+            provider.leaveUpdateMode()
         layer.setReadOnly(readonly)
+    layer.reload()
     layer.setCustomProperty('collar/baseline', json.dumps(snapshot(layer)))
     layer.triggerRepaint()
 

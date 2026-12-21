@@ -1,16 +1,17 @@
-"""Esri World Imagery coverage checks for the QGIS XYZ provider; no Collar credentials.
+"""Esri World Imagery coverage checks for the QGIS XYZ provider.
 
-QGIS fetches Esri tiles itself, with its own connections, parallel requests, proxy
-settings and tile cache. This module only asks Esri which close zoom levels exist
-near an area (HEAD requests for a few fixed Esri tile URLs), so the layer's zmax can
-stop at the deepest real level and QGIS enlarges it from there.
+QGIS fetches Collar-proxied Esri tiles itself, with its own connections, parallel
+requests, proxy settings and tile cache. This module only asks which close zoom
+levels exist near an area (GET requests for a few Collar tile URLs), so the
+layer's zmax can stop at the deepest real level and QGIS enlarges it from there.
+GET lets QGIS keep the tile in its own cache for the later map draw.
 """
 
 from qgis.core import QgsNetworkAccessManager
 from qgis.PyQt.QtCore import QEventLoop, QTimer, QUrl
 from qgis.PyQt.QtNetwork import QNetworkRequest
 
-from .esri_coverage import TILES, best_zoom, probe_keys, sample_points
+from .esri_coverage import best_zoom, probe_keys, sample_points
 
 PROBE_TIMEOUT_MS = 5000
 
@@ -51,9 +52,11 @@ class ZoomProbe:
         return self
 
     def _head(self, key, answer):
+        from .basemaps import esri_proxy_url
+
         z, x, y = key
-        request = QNetworkRequest(QUrl(TILES.format(z=z, x=x, y=y)))
-        reply = QgsNetworkAccessManager.instance().head(request)
+        request = QNetworkRequest(QUrl(esri_proxy_url('satellite').format(z=z, x=x, y=y)))
+        reply = QgsNetworkAccessManager.instance().get(request)
         self.replies.append(reply)
         reply.finished.connect(lambda: self._reply_finished(key, reply, answer))
 
